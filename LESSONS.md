@@ -656,6 +656,18 @@ push.**
   testdata.
 - Seen 1× (2026-10-10).
 
+**A test of a checked-in data file checks that every line reads, never a
+copy of its lines.** A change to the data then runs the tests that read
+it.
+- 85cdb3bb7 (12-01) added one alias line to site/contributors-aliases.txt.
+  It ran aliases() by hand, not `node --test site/*.test.mjs`. credits.test
+  pinned the file's three lines, so the cli (linux) job was red on every
+  push after it. d60b43507 (11-29) had changed the same pin for its own
+  line. 79d72db40 (#8535) checks that every line parses, none warned
+  about or left out. It also unpinned `excluded()` from `[]`, which the
+  first exclusion would have turned red.
+- Seen 1× (2026-12-02).
+
 **A check that a value is gone looks past text magpie generates** is
 in the code standards since 11-16. See
 [Moved to the code standards](#moved-to-the-code-standards).
@@ -1452,6 +1464,13 @@ standards since 10-18, widened to a worktree and its logs. See
   On 11-16 64c426158 ran the GUI suite on mica beside another session's
   full suite, was pushed with it still running, and named its 90 reds by
   page, not by issue.
+  On 12-02 the lock itself stalled WSL. One `make test-ui` had held it
+  for 8h45m, because its last file had been hung for 6h and node --test
+  has no timeout. Seven suites were queued behind it, and two commits
+  (2d0d63b2d, 5bcdf706d) shipped without the full suite. be477b9c4
+  (#8534) gave test-ui a timeout and force-exit. A lock everyone waits
+  on needs every run under it to end, so anything taking the lock gets
+  a time limit.
 - **A check that a value is gone looks past text magpie or the test
   made up** (10-10, 11-10, 11-15). On 11-15 TestMoreKinds checked that
   the user name "ops" was gone, and the made-up name for it, eight

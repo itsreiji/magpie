@@ -9,6 +9,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, mkdirSync } from "nod
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 
 const names = (subject, opts) => credit([{ subject, author: "yetone", email: "yetoneful@gmail.com" }], opts)[0].map((p) => p.name);
@@ -106,6 +107,15 @@ test("a lone bracketed handle is credited when shaped like one or named elsewher
   assert.deepEqual(credit([lone])[0], []);
   const both = credit([lone, { subject: "search: searchers picked to follow the one named, tried in their order when it fails (axelburks on Discord)" }]);
   assert.deepEqual(both[0].map((p) => p.name), ["axelburks"]);
+  // a body that opens with the name, as written, names it (00d8aac59, wowbbs
+  // on Discord asked why the wall left them out)
+  const opener = { subject: "routing: Free quota by expiry spends the soonest-lapsing free quota first (wowbbs)", body: "wowbbs (and shamen_xiaohong) keep check-in free accounts in one group:\nWorkBuddy CN x2, MiniMax Code" };
+  assert.deepEqual(credit([opener])[0].map((p) => p.name), ["wowbbs"]);
+  assert.deepEqual(credit([{ ...opener, body: "Wowbbs keeps" }])[0], []);
+  assert.deepEqual(credit([{ ...opener, body: "The group keeps wowbbs's accounts" }])[0], []);
+  // a commit's hash or a sponsor opening the body is no person
+  assert.deepEqual(credit([{ subject: "gui: app.js's budget holds the Add sheet's partner taglines (7d369c217)", body: "7d369c217 put each partner's tagline under its name" }])[0], []);
+  assert.deepEqual(credit([{ subject: "gui: Kimi Code's region picker says to pick by the account's region (Kimi)", body: "Kimi (a sponsor) asked for two things on 10-27" }])[0], []);
 });
 
 test("a quote after the name is not part of it", () => {
@@ -295,7 +305,9 @@ test("the exclusion list leaves a person out everywhere", () => {
   assert.deepEqual(names(s, { exclude: ["PackingGoodsLLC_07668"] }), []);
   const commits = [{ subject: s, v: "0.1.2569" }];
   assert.deepEqual(wall(commits, { exclude: ["packinggoodsllc_07668"] }), []);
-  assert.deepEqual(excluded(), []); // the checked-in list has comments only
+  // the checked-in list reads as names, one a line (not pinned: adding
+  // one must not turn this red, #8535)
+  for (const n of excluded()) assert.match(n, /^[^\s#]+$/);
   const dir = mkdtempSync(join(tmpdir(), "credits-"));
   try {
     writeFileSync(join(dir, "x.txt"), "# comment\nPackingGoodsLLC_07668  # asked on Discord\n\n");
@@ -590,8 +602,19 @@ test("an alias line joins an X account to a login only while that login's profil
     process.stderr.write = err;
     rmSync(dir, { recursive: true, force: true });
   }
-  // the checked-in list: each line is an X handle and a GitHub login
-  assert.deepEqual(aliases(), [{ x: "ZhouYimingsjtu", login: "dreamfarer-space" }, { x: "elis_pina", login: "LoveEcho1145" }, { x: "zysicyj", login: "zysicyj" }]);
+  // the checked-in list: every line reads as an alias, none warned about
+  // or left out. Not a copy of the file: a line added there never turns
+  // this red (85cdb3bb7, #8535)
+  const file = join(dirname(fileURLToPath(import.meta.url)), "contributors-aliases.txt");
+  const lines = readFileSync(file, "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
+  let warnedReal = "";
+  process.stderr.write = (m) => { warnedReal += m; return true; };
+  let real;
+  try { real = aliases(); } finally { process.stderr.write = err; }
+  assert.equal(warnedReal, "");
+  assert.equal(real.length, lines.length);
+  assert(lines.length > 0);
+  for (const a of real) assert(a.login && (a.x || (a.discord && a.names.length)), JSON.stringify(a));
 });
 
 // nb5p on Discord and nb5p_hQ on X asked to be one card (11-30): the first
