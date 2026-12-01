@@ -27,25 +27,30 @@ import (
 // as a file of that agent's own, in its own folder and shape (each read
 // from the agent's source or binary):
 //
-//	Claude Code     <claude dir>/agents/<name>.md      name, description, skills, mcpServers, effort; the prompt below
+//	Claude Code     <claude dir>/agents/<name>.md      name, description, model, skills, mcpServers, effort; the prompt below
 //	Codex           <codex home>/agents/<name>.toml    name, description, model, model_reasoning_effort, developer_instructions
-//	OpenCode        <config>/agents/<name>.md          description, mode: subagent; named by its file
+//	OpenCode        <config>/agents/<name>.md          description, mode: subagent, model; named by its file
 //	Gemini CLI      ~/.gemini/agents/<name>.md         name, description
 //	Qwen Code       <qwen home>/agents/<name>.md       name, description
 //	Factory Droid   ~/.factory/droids/<name>.md        name, description, mcpServers
 //	Grok Build      <grok home>/agents/<name>.md       name, description
 //	Cursor          ~/.cursor/agents/<name>.md         name, description
 //	Copilot CLI     <copilot home>/agents/<name>.agent.md  name, description
+//	ZCode           <zcode storage>/agents/<name>.md   name, description
 //
 // Only Claude Code takes a subagent's skills, and only Claude Code and
 // Droid its servers by name; every other agent's subagents use whatever
-// the agent has (the page says so). Only Codex is given a subagent's
-// model (luckymanjc on Discord): its role file is a config layer whose
-// model is laid over the one the lead names in spawn_agent
-// (codex-rs core/src/agent/child_config.rs, apply_spawn_agent_role after
+// the agent has (the page says so). Codex is given a subagent's model
+// (luckymanjc on Discord): its role file is a config layer whose model is
+// laid over the one the lead names in spawn_agent (codex-rs
+// core/src/agent/child_config.rs, apply_spawn_agent_role after
 // apply_requested_spawn_agent_model_overrides), so the subagent's
-// requests carry it. Every other agent's subagent runs on the model that
-// agent picks for it (the page says so). A subagent's reasoning effort
+// requests carry it. Claude Code and OpenCode are given it too, where
+// they can run it (codexModelOK, claudeModelOK, openCodeModelOK): it is
+// the model an imported file's front matter named as well, one value for
+// the page's picker and the file (liftModel). Every other agent's
+// subagent runs on the model that agent picks for it (the page says so).
+// A subagent's reasoning effort
 // (xuanbo1889245 on X) goes to Claude Code, as its agent file's effort
 // (low, medium, high, xhigh, max or a number, in its agent frontmatter
 // schema), and to Codex, as the role's model_reasoning_effort, which
@@ -90,6 +95,11 @@ type Subagent struct {
 	// repository, and FromHash what it said then (subagent_import.go)
 	From     *Source `json:"from,omitempty"`
 	FromHash string  `json:"fromHash,omitempty"`
+	// Front is the rest of that file's front matter, each key as written
+	// there, and Shape whose file it is, "claude" or "opencode": written
+	// into that agent's files alone (subagent_front.go)
+	Front []SubagentFront `json:"front,omitempty"`
+	Shape string          `json:"shape,omitempty"`
 	// File is a file of the user's own it is kept in on this computer,
 	// "" for the library's; FileHash what the file said when magpie last
 	// wrote or took it in (subagent_file.go)
@@ -125,7 +135,7 @@ var SubagentEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 // SubagentAgents are the agents a subagent can be given, in the order the
 // page lists them.
-var SubagentAgents = []string{"claude", "codex", "opencode", "gemini", "qwen", "droid", "grok", "cursor", "copilot"}
+var SubagentAgents = []string{"claude", "codex", "opencode", "gemini", "qwen", "droid", "grok", "cursor", "copilot", "zcode"}
 
 // subagentSpec is where an agent keeps its subagents and how it reads one.
 type subagentSpec struct {
@@ -185,6 +195,9 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 	case "claude":
 		sp = md(at(claude, "agents"), func(s *Subagent, skills, mcp []string) [][2]string {
 			kv := plain(s, nil, nil)
+			if claudeModelOK(s.Model) {
+				kv = append(kv, [2]string{"model", modelYAML(s.Model)})
+			}
 			if len(skills) > 0 {
 				kv = append(kv, [2]string{"skills", yamlList(skills)})
 			}
@@ -202,16 +215,30 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 			if len(s.deny) > 0 {
 				kv = append(kv, [2]string{"disallowedTools", yamlList(s.deny)})
 			}
-			return kv
+			// the rest of a Claude Code file it was imported from
+			return withFront(kv, s.frontFor("claude"))
 		})
-		sp.skills, sp.mcp, sp.effort, sp.tools = true, true, true, true
+		sp.skills, sp.mcp, sp.model, sp.effort, sp.tools = true, true, true, true, true
 	case "codex":
 		sp = &subagentSpec{dir: at(codex, "agents"), ext: ".toml", render: codexRole, model: true, effort: true}
 	case "opencode":
-		// named by its file; mode subagent is for the main agent to call
+		// named by its file; mode subagent is for the main agent to call,
+		// unless the OpenCode file it was imported from says another
+		has := openCodeProviders(a, h)
 		sp = md(at(filepath.Dir(a.Path), "agents"), func(s *Subagent, _, _ []string) [][2]string {
-			return [][2]string{{"description", yamlStr(s.Description)}, {"mode", "subagent"}}
+			front, mode := s.frontFor("opencode"), "subagent"
+			for _, e := range front {
+				if v, ok := e.value().(string); e.Key == "mode" && ok && slices.Contains(openCodeModes, v) {
+					mode = v
+				}
+			}
+			kv := [][2]string{{"description", yamlStr(s.Description)}, {"mode", mode}}
+			if openCodeModelOK(s.Model, has) {
+				kv = append(kv, [2]string{"model", modelYAML(s.Model)})
+			}
+			return withFront(kv, front)
 		})
+		sp.model = true
 	case "gemini":
 		sp = md(at(h, ".gemini", "agents"), plain)
 	case "qwen":
@@ -232,6 +259,15 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 	case "copilot":
 		sp = md(at(copilot, "agents"), plain)
 		sp.ext = ".agent.md"
+	case "zcode":
+		// ZCode 4.1.2's resolveUserSubagentRoot: <storage root>/agents,
+		// name and description from the front matter, the prompt below
+		// (#7477, AkimioJR)
+		root, err := zcodeStorage(appdir.ZCodeHome(h))
+		if err != nil {
+			return nil, err.Error()
+		}
+		sp = md(at(root, "agents"), plain)
 	default:
 		return nil, "magpie can't give " + a.Name + " subagents: it reads none from a folder of its own"
 	}
@@ -239,6 +275,40 @@ func subagentSpecOf(t *Target) (*subagentSpec, string) {
 		return nil, unreached.Error()
 	}
 	return sp, ""
+}
+
+// zcodeStorage is ZCode's storage root for a home folder (its host's
+// resolveZCodeStorageRoot): storage.dir in <home>/.zcode/cli/config.json,
+// "~/.zcode" when unset, a leading ~/ the home folder. ZCode reads a
+// relative one from where it was started, which magpie can't know, and
+// a file it can't read leaves the root unknown.
+func zcodeStorage(home string) (string, error) {
+	cfg := filepath.Join(home, ".zcode", "cli", "config.json")
+	raw, err := os.ReadFile(cfg)
+	if errors.Is(err, os.ErrNotExist) || err == nil && len(bytes.TrimSpace(edit.TrimBOM(raw))) == 0 {
+		return filepath.Join(home, ".zcode"), nil
+	}
+	var c map[string]any
+	if err == nil {
+		err = json.Unmarshal(edit.TrimBOM(raw), &c)
+	}
+	if err != nil {
+		return "", fmt.Errorf("ZCode's %s can't be read, so where it keeps its subagents is unknown: %w", cfg, err)
+	}
+	// a storage that isn't an object, or a dir that isn't a string, ZCode
+	// reads as unset
+	st, _ := c["storage"].(map[string]any)
+	dir, _ := st["dir"].(string)
+	dir = strings.TrimSpace(dir)
+	switch {
+	case dir == "":
+		return filepath.Join(home, ".zcode"), nil
+	case strings.HasPrefix(dir, "~/"):
+		return filepath.Join(home, dir[2:]), nil
+	case filepath.IsAbs(dir):
+		return dir, nil
+	}
+	return "", fmt.Errorf("ZCode's storage.dir (%s) is relative to the folder ZCode starts in, so magpie can't tell where its subagents are", dir)
 }
 
 // yamlStr is s as a YAML scalar: JSON's quoted string is one.
@@ -262,6 +332,10 @@ func frontmatter(kv [][2]string, body string) []byte {
 	var b strings.Builder
 	b.WriteString("---\n")
 	for _, p := range kv {
+		if p[0] == "" {
+			b.WriteString(p[1] + "\n") // a key as a file wrote it
+			continue
+		}
 		b.WriteString(p[0] + ": " + p[1] + "\n")
 	}
 	b.WriteString("---\n\n")
@@ -276,15 +350,20 @@ func frontmatter(kv [][2]string, body string) []byte {
 // ConfigToml), and its model is put over the lead's pick
 // (AgentRoleOverrides in core/src/agent/role.rs), as is its
 // model_reasoning_effort. A subagent with no model or effort is written
-// as it was before there was one.
+// as it was before there was one, as is one whose model Codex can't run
+// (codexModelOK).
 func codexRole(s *Subagent, _, _ []string) []byte {
+	model := s.Model
+	if !codexModelOK(model) {
+		model = ""
+	}
 	b, _ := toml.Marshal(struct {
 		Name                  string `toml:"name"`
 		Description           string `toml:"description"`
 		Model                 string `toml:"model,omitempty"`
 		Effort                string `toml:"model_reasoning_effort,omitempty"`
 		DeveloperInstructions string `toml:"developer_instructions,multiline"`
-	}{s.Name, s.Description, s.Model, s.Effort, strings.TrimRight(s.Prompt, "\n") + "\n"})
+	}{s.Name, s.Description, model, s.Effort, strings.TrimRight(s.Prompt, "\n") + "\n"})
 	return b
 }
 
@@ -322,6 +401,11 @@ func (s *Subagent) check() error {
 		if base, _, _ := strings.Cut(a, "@wsl:"); !slices.Contains(SubagentAgents, base) {
 			return fmt.Errorf("%s can't be given subagents", a)
 		}
+	}
+	// front matter is written in one agent's words, Claude Code's or
+	// OpenCode's
+	if len(s.Front) > 0 && s.Shape != "claude" && s.Shape != "opencode" {
+		return fmt.Errorf("front matter is for Claude Code or OpenCode, not %q", s.Shape)
 	}
 	return nil
 }
@@ -505,6 +589,14 @@ func SaveSubagent(old string, s Subagent) (*Result, error) {
 	s.Prompt = strings.TrimRight(strings.ReplaceAll(s.Prompt, "\r\n", "\n"), " \n\t")
 	s.Model = strings.TrimSpace(s.Model)
 	s.Effort = strings.ToLower(strings.TrimSpace(s.Effort))
+	// front matter cleared on the page: none, for no agent; a model it
+	// names is the subagent's
+	if s.Front != nil {
+		s.TakeFrontModel()
+		if len(s.Front) == 0 {
+			s.Shape = ""
+		}
+	}
 	if err := s.check(); err != nil {
 		return nil, err
 	}
@@ -529,6 +621,10 @@ func SaveSubagent(old string, s Subagent) (*Result, error) {
 			// a plugin subagent's tools, which the page doesn't edit
 			if s.Tools == nil && s.Disallowed == nil {
 				s.Tools, s.Disallowed = slices.Clone(was.Tools), slices.Clone(was.Disallowed)
+			}
+			// nor the front matter of the file it was imported from
+			if s.Front == nil {
+				s.Front, s.Shape = slices.Clone(was.Front), was.Shape
 			}
 			if was.file() == s.file() {
 				s.FileHash = was.FileHash
@@ -578,6 +674,35 @@ func SubagentAgentsSet(name string, agents []string) (*Result, error) {
 	})
 }
 
+// EverySubagentAgents gives every subagent of the library to the agents,
+// or takes every one from them, the others keeping theirs (chenxiang on
+// Discord: one agent's at once, not row by row), as EverySkillAgents.
+func EverySubagentAgents(agents []string, on bool) (*Result, error) {
+	if len(agents) == 0 {
+		return nil, errors.New("no agents to give the subagents to")
+	}
+	for _, a := range agents {
+		if base, _, _ := strings.Cut(a, "@wsl:"); !slices.Contains(SubagentAgents, base) {
+			return nil, fmt.Errorf("%s can't be given subagents", a)
+		}
+	}
+	return change(func(l *Library) error {
+		for _, s := range l.Subagents {
+			kept := slices.DeleteFunc(slices.Clone(s.Agents), func(a string) bool { return slices.Contains(agents, a) })
+			if on {
+				kept = append(kept, agents...)
+			}
+			c := *s
+			c.Agents = kept
+			if err := c.check(); err != nil {
+				return err
+			}
+			s.Agents = orNone(slices.Compact(slices.Sorted(slices.Values(kept))))
+		}
+		return nil
+	})
+}
+
 // namesSubagents says whether the library gives the agent id a subagent,
 // or holds a file of one it wrote there.
 func (l *Library) namesSubagents(id string) bool {
@@ -623,6 +748,9 @@ type SubagentView struct {
 	FileError string `json:"fileError,omitempty"`
 	// Problems are the agents it couldn't be given to, and why
 	Problems map[string]string `json:"problems,omitempty"`
+	// FrontLeft are the keys of its front matter no agent's file is
+	// given (frontLeft), for the page to name
+	FrontLeft []string `json:"frontLeft,omitempty"`
 }
 
 // SubagentAgentView is an agent the Subagents tab lists.
@@ -690,7 +818,7 @@ func (l *Library) subagentsView(targets []*Target, asleep []*agent.Agent, of fun
 	for _, s := range l.Subagents {
 		c := *s
 		c.Agents = orNone(c.Agents)
-		sv := SubagentView{Subagent: &c, Problems: of("subagent:" + s.Name), Path: s.file(), FileError: subagentFileError(s)}
+		sv := SubagentView{Subagent: &c, Problems: of("subagent:" + s.Name), Path: s.file(), FileError: subagentFileError(s), FrontLeft: s.frontLeft()}
 		c.FileHash = ""
 		for id, a := range l.Applied {
 			for _, f := range a.Subagents {

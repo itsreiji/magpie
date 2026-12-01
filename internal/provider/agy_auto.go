@@ -11,7 +11,9 @@ package provider
 // magpie's, is made only while no agy and no Antigravity app runs on agy's
 // own sign-in; one run by the agy-cli plugin for another account (HOME in
 // its own folder, SSH_CONNECTION set, so agy keeps that sign-in in a file
-// there) never touches the entry and doesn't count.
+// there) never touches the entry and doesn't count. agy's ACP server that
+// an editor such as Orca keeps running is ended for a switch once idle,
+// and the editor starts it again (agy_acp.go).
 //
 // With "Switch by itself when an account runs low" on as well
 // (Provider.AutoSwitch, off unless the user turns it on), magpie reads the
@@ -22,7 +24,8 @@ package provider
 // past its line in one pool is not past it in another: only the pools
 // that are spent need room on the next. While agy runs, the switch waits,
 // looking at the processes every agyWaitEvery, and is made once they have
-// ended, before the next agy starts as far as a look can tell. The
+// ended, before the next agy starts as far as a look can tell; agy's ACP
+// servers alone, idle, are ended for it (agyEndIdleAcp). The
 // account magpie moved off is not signed in again by itself: one used up,
 // then the next.
 
@@ -52,19 +55,19 @@ var agyWaitEvery = 10 * time.Second
 
 // agyProcKind is "agy" for the agy CLI, "app" for the Antigravity app's
 // main process, "" for anything else: its helpers (--type=…) and the
-// language server it ships end with it.
+// language server it ships end with it, and agy's own updater (agy
+// --bg-updater), which agy leaves running after it quits, on Windows
+// for good (#1762). The updater only fetches and installs a new agy
+// (jetski/cli/updater): it never reads or writes the sign-in, so a
+// switch made under it holds.
 func agyProcKind(args string) string {
-	exe, rest := args, ""
-	if strings.HasPrefix(exe, `"`) {
-		if i := strings.Index(exe[1:], `"`); i >= 0 {
-			exe, rest = exe[1:1+i], exe[2+i:]
-		}
-	} else if i := strings.IndexByte(exe, ' '); i >= 0 {
-		exe, rest = exe[:i], exe[i:]
-	}
-	low := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
-	base := low[strings.LastIndexByte(low, '/')+1:]
+	low, base, rest := agyCommand(args)
 	if base == "agy" || base == "agy.exe" {
+		for _, f := range strings.Fields(rest) {
+			if f == "--bg-updater" || strings.HasPrefix(f, "--bg-updater=") {
+				return ""
+			}
+		}
 		return "agy"
 	}
 	if strings.Contains(rest, "--type=") {
@@ -81,16 +84,35 @@ func agyProcKind(args string) string {
 	return ""
 }
 
+// agyCommand splits a command line into its program, lowercased with
+// forward slashes, the program's own name, and the rest.
+func agyCommand(args string) (low, base, rest string) {
+	exe := args
+	if strings.HasPrefix(exe, `"`) {
+		if i := strings.Index(exe[1:], `"`); i >= 0 {
+			exe, rest = exe[1:1+i], exe[2+i:]
+		}
+	} else if i := strings.IndexByte(exe, ' '); i >= 0 {
+		exe, rest = exe[:i], exe[i:]
+	}
+	low = strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	return low, low[strings.LastIndexByte(low, '/')+1:], rest
+}
+
 // AgyRunning is what runs on agy's own sign-in now: the Antigravity
 // app, and agy CLIs by pid, the agy-cli plugin's own apart (Plugin: kept
 // for a request served before Only switch was ticked, each ends after ten
 // idle minutes). As a switch's refusal it names them for the user to
 // quit; the GUI says the same in the reader's language (code
-// agy_running).
+// agy_running). Acp is those of PIDs that are agy's ACP server on the
+// user's own folder (agyOwnAcp), which an editor such as Orca keeps
+// running between messages and starts again by itself: ended for a
+// switch once idle (agy_acp.go).
 type AgyRunning struct {
 	App    bool
 	PIDs   []int
 	Plugin []int
+	Acp    []int
 }
 
 func (r AgyRunning) none() bool { return !r.App && len(r.PIDs) == 0 && len(r.Plugin) == 0 }
@@ -169,6 +191,9 @@ func agyRunningNow(ctx context.Context) (AgyRunning, error) {
 			}
 			if !mine(p.PID) {
 				r.PIDs = append(r.PIDs, p.PID)
+				if agyOwnAcp(p.Args) {
+					r.Acp = append(r.Acp, p.PID)
+				}
 			} else if !errors.Is(err, proc.ErrNoEnv) {
 				r.Plugin = append(r.Plugin, p.PID)
 			}
@@ -241,10 +266,13 @@ func agyAutoSwitching() bool {
 // nextAgyLogin is the agy-cli account agy should be signed in to instead
 // of the one it is on (from), when that one is spent: the first other
 // account that is on, signed in, and has room in every pool from is past
-// its line in. ok is false when agy should stay.
-func nextAgyLogin(ctx context.Context) (from, to string, ok bool) {
+// its line in. ok is false when agy should stay; then why, when not "",
+// is what keeps magpie from telling whether agy should switch, or from
+// switching it: the reading of the account agy is on failed, or no other
+// account has room (#1762: a switch that never came said nothing).
+func nextAgyLogin(ctx context.Context) (from, to string, ok bool, why string) {
 	if !agyAutoSwitching() {
-		return "", "", false
+		return "", "", false, ""
 	}
 	var spares []string
 	for _, l := range Logins(agyCLIID) {
@@ -255,8 +283,11 @@ func nextAgyLogin(ctx context.Context) (from, to string, ok bool) {
 			spares = append(spares, l.User)
 		}
 	}
-	if from == "" || len(spares) == 0 {
-		return "", "", false
+	if from == "" {
+		return "", "", false, "agy is signed in to no agy-cli account magpie has"
+	}
+	if len(spares) == 0 {
+		return "", "", false, fmt.Sprintf("%s is the only agy-cli account that is on and signed in", from)
 	}
 	share, _ := loginSwitching(agyCLIID)
 	now := time.Now()
@@ -264,50 +295,76 @@ func nextAgyLogin(ctx context.Context) (from, to string, ok bool) {
 	ctx = agySwitchReading(ctx)
 	q, known := someLoginUsage(ctx, agyCLIID, from)[from]
 	if !known || q.Error != "" {
-		return "", "", false
+		e := q.Error
+		if !known {
+			e = "no reading"
+		}
+		return "", "", false, fmt.Sprintf("%s's usage couldn't be read (%s), so whether it is spent is unknown", from, e)
 	}
 	pools, all := agyPoolsPast(q, share, AccountCapsOf(agyCLIID, from), now)
 	if !all && len(pools) == 0 {
-		return "", "", false
+		return "", "", false, ""
 	}
 	// the spares only once the one agy is on is spent (someLoginUsage)
 	u := someLoginUsage(ctx, agyCLIID, spares...)
 	for _, user := range spares {
 		if q, known := u[user]; known && agyHasRoom(q, pools, share, AccountCapsOf(agyCLIID, user), now) {
-			return from, user, true
+			return from, user, true, ""
 		}
 	}
-	return "", "", false
+	var each []string
+	for _, user := range spares {
+		switch q, known := u[user]; {
+		case !known:
+			each = append(each, user+": no reading")
+		case q.Error != "":
+			each = append(each, user+": "+q.Error)
+		default:
+			each = append(each, user+": spent")
+		}
+	}
+	return "", "", false, fmt.Sprintf("%s has used its allowance, and no other account has room (%s)", from, strings.Join(each, "; "))
 }
 
 // agyPending is the switch a running agy holds back: from the account
-// it is on to the one it goes to, zero for none.
+// it is on to the one it goes to, zero for none. picked says the user
+// picked it (agy_pick.go), through agent, rather than magpie.
 var agyPending struct {
 	sync.Mutex
 	from, to string
+	agent    string
+	picked   bool
 	said     bool       // its wait was logged
 	running  AgyRunning // what it waits for
+	turn     bool       // and a turn under way
+	whyNot   string     // why no switch is made, as last logged
 }
 
 // AgyWait is a switch magpie makes by itself that a running agy or
 // Antigravity app holds back: from the account agy is on, which is spent,
 // to the next with room, once what runs has quit. The editor and agy's
 // Agents rows say it, so a switch that hasn't come is not a mystery.
+// Picked is the user's own pick held for later (agy_pick.go), Turn a
+// turn under way that holds it too, Quits that magpie quits and reopens
+// the idle Antigravity app for it.
 type AgyWait struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	App    bool   `json:"app,omitempty"`
 	PIDs   []int  `json:"pids,omitempty"`
 	Plugin []int  `json:"plugin,omitempty"`
+	Picked bool   `json:"picked,omitempty"`
+	Turn   bool   `json:"turn,omitempty"`
+	Quits  bool   `json:"quits,omitempty"`
 }
 
 // AgyWaiting is the switch waiting now, nil for none, or once Switch
-// automatically is off.
+// automatically is off for one magpie makes by itself.
 func AgyWaiting() *AgyWait {
 	agyPending.Lock()
-	w := AgyWait{From: agyPending.from, To: agyPending.to, App: agyPending.running.App, PIDs: slices.Clone(agyPending.running.PIDs), Plugin: slices.Clone(agyPending.running.Plugin)}
+	w := AgyWait{From: agyPending.from, To: agyPending.to, App: agyPending.running.App, PIDs: slices.Clone(agyPending.running.PIDs), Plugin: slices.Clone(agyPending.running.Plugin), Picked: agyPending.picked, Turn: agyPending.turn, Quits: AgyAppQuit != nil}
 	agyPending.Unlock()
-	if w.To == "" || !agyAutoSwitching() {
+	if w.To == "" || !w.Picked && !agyAutoSwitching() {
 		return nil
 	}
 	return &w
@@ -319,32 +376,57 @@ func AgyWaiting() *AgyWait {
 // stayed. waiting says a switch is due and held back by a running agy or
 // Antigravity app.
 func SwitchAgyWhenSpent(ctx context.Context) (to string, waiting bool, err error) {
-	from, to, ok := nextAgyLogin(ctx)
+	if agyPickWaiting() { // the user's own pick goes first (retryAgyPick)
+		return "", true, nil
+	}
+	from, to, ok, why := nextAgyLogin(ctx)
+	agyPending.Lock()
+	if why != "" && why != agyPending.whyNot {
+		log.Printf("agy: not switched by itself: %s", why)
+	}
+	agyPending.whyNot = why
+	if !ok && !agyPending.picked {
+		agyPending.from, agyPending.to, agyPending.said, agyPending.running, agyPending.turn = "", "", false, AgyRunning{}, false
+	}
+	agyPending.Unlock()
 	if !ok {
-		agyPending.Lock()
-		agyPending.from, agyPending.to, agyPending.said, agyPending.running = "", "", false, AgyRunning{}
-		agyPending.Unlock()
 		return "", false, nil
 	}
 	return switchAgyWhenFree(ctx, from, to)
 }
 
 // switchAgyWhenFree switches agy from from to to, unless something runs
-// on agy's sign-in: then it is kept as pending, for the next look.
+// on agy's sign-in: then it is kept as pending, for the next look. agy's
+// idle ACP servers alone are ended for it (agyEndIdleAcp), never the
+// Antigravity app.
 func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, error) {
 	err := switchLoginBy(agyCLIID, to, true)
-	var busy *AgyRunning
-	if errors.As(err, &busy) {
+	if busy, _, _ := agyBusy(err); busy != nil && !busy.App && agyEndIdleAcp(ctx, *busy, to) {
+		err = switchLoginBy(agyCLIID, to, true)
+	}
+	// a turn under way holds it back as what runs does: made at a later
+	// look, not logged as a failure at each one
+	if busy, turn, ok := agyBusy(err); ok {
 		agyPending.Lock()
 		defer agyPending.Unlock()
-		if !agyPending.said || !strings.EqualFold(agyPending.to, to) {
-			log.Printf("agy: %s has used its allowance; it is signed in to %s once %s has quit", from, to, strings.Join(busy.names(), ", "))
+		if agyPending.picked { // the user picked meanwhile: theirs stays
+			return "", true, nil
 		}
-		agyPending.from, agyPending.to, agyPending.said, agyPending.running = from, to, true, *busy
+		var r AgyRunning
+		what := "the turn under way has finished"
+		if busy != nil {
+			r, what = *busy, strings.Join(busy.names(), ", ")+" has quit"
+		}
+		if !agyPending.said || !strings.EqualFold(agyPending.to, to) {
+			log.Printf("agy: %s has used its allowance; the switch to %s is put off until %s: while it runs it keeps %s's sign-in and writes it back over a switch", from, to, what, from)
+		}
+		agyPending.from, agyPending.to, agyPending.said, agyPending.running, agyPending.turn = from, to, true, r, turn
 		return "", true, nil
 	}
 	agyPending.Lock()
-	agyPending.from, agyPending.to, agyPending.said, agyPending.running = "", "", false, AgyRunning{}
+	if !agyPending.picked {
+		agyPending.from, agyPending.to, agyPending.said, agyPending.running, agyPending.turn = "", "", false, AgyRunning{}, false
+	}
 	agyPending.Unlock()
 	if err != nil {
 		return "", false, err
@@ -357,8 +439,12 @@ func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, erro
 // KeepAgyOnAnAccountWithRoom is the look SwitchAgyWhenSpent makes, every
 // loginSwitchEvery, and every agyWaitEvery while a switch waits for agy
 // to end: then only the processes are listed, and the account agy is on
-// is read again at the usual pace.
+// is read again at the usual pace. A pick of the user's held for later
+// (agy_pick.go) is looked at first, at once when it is held (agyWake),
+// then every agyWaitEvery, and magpie's own look waits for it.
 func KeepAgyOnAnAccountWithRoom(ctx context.Context) {
+	agyLoopOn.Add(1)
+	defer agyLoopOn.Add(-1)
 	t := time.NewTimer(firstSignInLook)
 	defer t.Stop()
 	var full time.Time
@@ -367,6 +453,16 @@ func KeepAgyOnAnAccountWithRoom(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-agyWake:
+		}
+		if agyPickWaiting() { // the user's pick, looked at every agyWaitEvery
+			c, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			retryAgyPick(c)
+			cancel()
+			if agyPickWaiting() {
+				t.Reset(agyWaitEvery)
+				continue
+			}
 		}
 		agyPending.Lock()
 		pending := agyPending.to != ""
@@ -377,7 +473,8 @@ func KeepAgyOnAnAccountWithRoom(ctx context.Context) {
 		if due := !time.Now().Before(full); due || pending {
 			// between full looks, only once agy has ended: then the look
 			// is made again, the user's own switch since included
-			if running, lerr := agyRunningNow(c); !due && (lerr != nil || !running.none()) {
+			// (agy's idle ACP servers alone are ended for it)
+			if running, lerr := agyRunningNow(c); !due && (lerr != nil || !running.none() && !agyAcpOnlyHolds(running)) {
 				waiting = true
 				if lerr == nil {
 					agyPending.Lock()

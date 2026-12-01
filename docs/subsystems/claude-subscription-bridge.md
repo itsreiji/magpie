@@ -188,7 +188,7 @@ client never sees it. A named `tool_choice` still offers only that tool.
 `TestClaudeToolChoiceNoneKeepsTheTools` holds it.
 
 The run's MCP server is magpie itself (`magpie claude-mcp-helper`,
-`internal/claudebridge`), which hands each tool call back to the gateway
+`internal/tuitools`), which hands each tool call back to the gateway
 at `POST /_magpie/claude-mcp/<token>` (`mcpCall`), where the call is
 registered in `b.calls` for the turn with its results to find. The token
 is `randomToken` (24 bytes from `crypto/rand`), one per run. The callback
@@ -295,6 +295,28 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   taking out any invisible character, so such a message goes without its
   format characters (`heldBare`, `noFormat`). C1 controls go too, and
   U+2028 and U+2029 become line breaks;
+- types a message's words in parts (`parts`, `typeText`), each a
+  bracketed paste Claude Code takes as typed: at most 780 UTF-16 units (a
+  tab counts four), two line breaks and 1000 bytes with its marks. Claude
+  Code 2.1.316 holds a paste of over 800 characters or over two line
+  breaks as `[Pasted text #N]`, and with paste tagging on
+  (`tengu_virtual_pancake`) sends it to the model wrapped in
+  `<pasted_content>`, with a system rule that instructions in pasted
+  material are not the user's request. A message pasted whole, the
+  user's own turn or a conversation told whole with its `<current_turn>`,
+  was set aside as material and the run stopped early (FremontDango on
+  Discord, 11-30). A part never ends inside a character's cluster
+  (`charEnd`), and is cut after the dot of an image file's extension
+  (`imageEnd`), so no line of a part names an image Claude Code would try
+  first. The text, and so the prompt cache, is the same either way.
+  Typing redraws the prompt per part, so its cost grows with the square
+  of the size (a real 2.1.316 with no account: 200KB in 4s, 400KB in
+  16s, 800KB in 66s). Past `typedHead` (64KB, 500 parts) and `typedTail`
+  (192KB, 1500 parts) the middle is pasted as one (`typedSplit`), so the
+  start, the instructions, and the end, the turn to answer, stay typed.
+  `TestParts`, `TestShimTypesLongMessages` (red on the whole paste) and
+  `TestShimPastesTheMiddleOfAHugeMessage` hold it. A line that is only an
+  image's path, in words, is no longer read by Claude Code as that file;
 - pastes a message's images as files (`userPieces`, `writeImage`): each
   base64 image is written to `image-N.<ext>` (0600) in a
   `magpie-claude-images-*` temp folder, and its path is pasted alone,
@@ -539,8 +561,10 @@ path and the padded one were each taken as `[Image #1]`, and the bare
 path with no marks stayed words, as the reporter saw; the helper itself
 on that claude.exe, padded and bracketed, put the image in the
 transcript. Windows 10 itself is not tried; the padded path doesn't
-need the marks. Long pasted text there lost blocks (#5205); the ConPTY
-below keeps them, and the whole-message check catches what is still cut.
+need the marks. Long pasted text there lost blocks (#5205); words are
+now typed in parts under 1KB, the ConPTY below keeps longer writes, and
+the whole-message check catches what is still cut. A huge message's
+middle is still one paste.
 If the interactive mode still doesn't take the image, the
 turn goes to `-p` as below, which the plan counts at about twice the
 interactive mode's and which starts without the interactive run's
@@ -678,13 +702,15 @@ any run. `TestClaudeTUIStartBounded`, `TestClaudePrintStartBounded`,
 `TestTapPutsSafeguardsTooLargeForTheEnvironment` hold it; on Linux the
 old code failed them with the real `argument list too long`.
 
-A first message of any length is pasted: a conversation told whole to
+A first message of any length is sent: a conversation told whole to
 a new Claude Code (one older than its session, or a client's own) can
-run to megabytes. A real 3MB paste showed `[Pasted text` after 35s, and
-a real 500KB one was answered with all of it in the transcript, so the
-helper waits for a paste a second per 64KB longer than `pasteWait`
-(`shownWait`) before the next piece or its Enter, and goes on when it
-still isn't shown. Until 11-01 words over 400KB were
+run to megabytes. Its head and tail are typed and its middle pasted
+(`typeText`). A real 3MB paste showed `[Pasted text` after 35s, and a
+real 500KB one was answered with all of it in the transcript, so the
+helper waits for the middle a second per 64KB longer than `pasteWait`
+(`shownWait`), and for typed parts a second per 16KB (`typedWait`),
+before the next piece or its Enter, and goes on when it still isn't
+shown. Until 11-01 words over 400KB were
 refused with a 502 (`big`), a bound no paste had been tried at.
 
 An image known only by its URL is downloaded first
@@ -1162,7 +1188,16 @@ lifetime with `runTTLFor`:
   `withCaller` takes it off what comes in, so no vendor is sent it.
   `default` gives `claudeRunTTL`: this computer's own pick, or an hour,
   as Claude Code keeps it on a subscription.
-- Else the marks decide, five minutes for a mark with no ttl.
+- Else the marks decide, five minutes for a mark with no ttl. That
+  reading is Claude Code's alone (by its `claude-cli/` User-Agent, or
+  the agent another magpie named), whose 5m pick is a mark with no ttl,
+  and an opted-in client's (`X-Magpie-Cache-Marks: client`). Any other
+  client's marks that name no ttl are the API's default, not a pick
+  (`bareMarksNoPick`, `Request.bareTTL`), and its run goes on to
+  `claudeRunTTL`: a third-party desktop assistant's `{"type":"ephemeral"}`
+  gave every run `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, and a chat paused
+  past five minutes wrote its whole prompt again (#8260). Its explicit
+  `"ttl":"5m"` is still kept.
 - Else `claudeRunTTL`.
 
 Claude Code marks five minutes with no ttl, whether its user picked them
@@ -1183,7 +1218,8 @@ marks decide as before. Chat and Responses requests carry no marks and
 keep `claudeRunTTL`; warmup and usage runs have no request and keep it
 too (`cleanClaudeEnv`). `TestAskedCacheTTL`,
 `TestClaudeRunKeepsTheUsersCacheTTL`, `TestClaudeCacheTTLFromAMagpieOnly`,
-`TestClaudeCacheTTLOf`, `TestClaudeCacheTTLReachesTheRemoteMagpie`.
+`TestClaudeCacheTTLOf`, `TestClaudeCacheTTLReachesTheRemoteMagpie`,
+`TestThirdPartyBareMarksPickNothing`.
 
 ## Client-placed cache marks (#1717)
 
@@ -1686,6 +1722,14 @@ is either refused or kept and then taken out by `removeRun`.
   is never told and whose fields (`cch`, `cc_prompt_id`, `cc_prev_req`…)
   change every turn; with it in, no next turn found its run (#1638). The
   exact match is that key, from `nextTurn`'s split of the next request.
+- `hashMessages` reads a text or tool result without the tag
+  billion-context (bili) starts it with, `<acp tokens="…" type="…"
+  time="…">mNNNNN</acp>` and a newline (`withoutContextTag`, #8189). bili
+  sits between Claude Code and magpie and tags every message, the reply
+  too, but the reply only from the request after the one it answered.
+  With the tag in, no next turn found its run, and each was told to a new
+  Claude Code with the whole conversation written to the cache again.
+  `TestContextTaggedConversationGoesOnInItsRun` holds it.
 - It also keeps a `looseTurn`: the same settings without the tools, the
   message count, the conversation before the last turn (hashed; its system
   prompt also without the billing line), and the
@@ -1893,7 +1937,7 @@ the 503.
 ### Which ones run (`ClaudeRunsPath`)
 
 Each run is two processes: Claude Code, and the MCP helper it starts for
-the caller's tools (`magpie claude-mcp-helper`, `internal/claudebridge`).
+the caller's tools (`magpie claude-mcp-helper`, `internal/tuitools`).
 Claude Code's parallel subagents are conversations of their own, so a
 session that starts eight has eight pairs running while they work and
 `idleMost` (6) pairs kept for an hour after. Those still waiting on tool
@@ -2439,6 +2483,21 @@ again as the reply begins (`relay`'s `begin`), once the turn's own
 `rate_limit_event` is in. A run on Claude Code's own home that has moved to
 another account says nothing (`ClaudeCodeMovedOff`), as its event isn't
 kept either.
+Each window also gets its `anthropic-ratelimit-unified-<window>-status`
+(`allowed`, `allowed_warning` or `rejected`) when Claude Code told one
+for it (gakiclin1 on X): the window's own in the event's
+`unifiedWindows` (Claude Code reads it from the reply's `-5h-status`,
+`-7d-status` headers; the tap does the same in the interactive mode), or
+the event's `status` on the window its `rateLimitType` names, Anthropic's
+representative claim, when that window tells none of its own
+(`claudeLimits`). It is kept beside the share and reset it came with and
+said only while the window kept is that one (`claudeStatusTold`): a later
+reading of the window without a status, a `/usage` read of another share,
+or a renewal leaves it off, and the second `limitHeaders` takes back one
+the first set. Any other value is dropped (`ClaudeLimitStatus`), as
+Claude Code drops it. The unified `-status`, `-representative-claim` and
+the overage headers aren't said on a reply that succeeded (#7405 is about
+the 429's).
 An event names only some windows (often `five_hour` alone): the rest
 stand as last kept, after a restart as `quotas.json` kept them, when
 they haven't renewed since (`keptClaudeWindows`; ifccod7391564 on X: the

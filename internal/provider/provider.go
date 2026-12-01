@@ -262,6 +262,12 @@ type Provider struct {
 	// can't keep to); one more waits for room (see RPMLimit). 0 is no
 	// limit.
 	MaxRPM int `json:"maxRPM,omitempty"`
+	// MaxSessions is how many conversations each of its keys or accounts
+	// serves at once (gakiclin1 on X): one active there (a request in the
+	// last 30 minutes) goes on, and a new one past it goes to another of
+	// its accounts, or the model's fallbacks, refused when none can take
+	// it (see SessionLimit). 0 is no limit.
+	MaxSessions int `json:"maxSessions,omitempty"`
 	// MaxImages is the most images one request to it may carry, by the
 	// user's word: by model id, "*" for all its models (100milionseek's
 	// and Coarena's APIs take 8 a request and refuse the ninth with 400,
@@ -629,6 +635,12 @@ type Provider struct {
 	// goes by the last reading, read again each minute. See
 	// gateway.carefulDoubt.
 	CapCareful bool `json:"capCareful,omitempty"`
+	// CapsPassed: the request being routed isn't held by the usage caps
+	// the user set on accounts and keys (CapsOf is none), as Claude Code's
+	// auto mode check isn't (gateway.capsPass): set by the gateway on the
+	// copy it routes, and on the accounts and keys taken from it, never
+	// saved. Credits and extra usage set not to be spent still hold.
+	CapsPassed bool `json:"-"`
 	// AccountNames is, for a subscription, the name the user gave each
 	// account they named (#1515: a team's seats told apart by who holds
 	// them, not by a masked email), by the account's name in lower case.
@@ -666,6 +678,13 @@ type Provider struct {
 	// group rate). A key not in it has 1; a rate in KeyPriceRates is
 	// never multiplied (see key_rate.go).
 	KeyRateFactors map[string]float64 `json:"keyRateFactors,omitempty"`
+	// EndpointPriceRates is, for a provider of API keys with two or more
+	// APIs, the price rate calls on each API bill at, by the API (chat,
+	// responses, anthropic, gemini; @iXerol on X: one router's key, its
+	// OpenAI models on one rate and Google's on another). A key's own
+	// rate in KeyPriceRates stands over it; an API not in it bills at the
+	// key's read rate or PriceRate (see endpoint_rate.go).
+	EndpointPriceRates map[string]float64 `json:"endpointPriceRates,omitempty"`
 	// AgentAccounts is the account or key, by its id (AccountIDs), each
 	// agent set to one uses alone, by the agent's id (nb5p on Discord: one
 	// relay key for Claude Code, another for Codex); an agent not in it
@@ -1139,6 +1158,7 @@ func (p Provider) clone() Provider {
 	p.KeyOwnBalances = maps.Clone(p.KeyOwnBalances)
 	p.KeyPriceRates = maps.Clone(p.KeyPriceRates)
 	p.KeyRateFactors = maps.Clone(p.KeyRateFactors)
+	p.EndpointPriceRates = maps.Clone(p.EndpointPriceRates)
 	p.KeyBalanceAuth = maps.Clone(p.KeyBalanceAuth)
 	p.AgentAccounts = maps.Clone(p.AgentAccounts)
 	if p.AccountWindowCaps != nil {
@@ -1166,6 +1186,17 @@ func (p Provider) clone() Provider {
 			m[k] = slices.Clone(v)
 		}
 		p.AccountModels = m
+	}
+	p.RateWindows = slices.Clone(p.RateWindows)
+	p.Addresses = slices.Clone(p.Addresses)
+	p.HiddenDrawers = slices.Clone(p.HiddenDrawers)
+	p.HiddenVideomakers = slices.Clone(p.HiddenVideomakers)
+	if p.Resolve != nil {
+		m := make(map[string][]string, len(p.Resolve))
+		for k, v := range p.Resolve {
+			m[k] = slices.Clone(v)
+		}
+		p.Resolve = m
 	}
 	if p.MaxConcurrency != nil {
 		v := *p.MaxConcurrency
@@ -1197,8 +1228,10 @@ var AllBuiltAt atomic.Int64
 func allProviders() []Provider {
 	AllBuilt.Add(1)
 	AllBuiltAt.Store(time.Now().UnixNano())
-	f := load()
-	out, picks := ownOf(f)
+	own := ownStored()
+	// the kept list is every build's: a list of this build's own, which
+	// the accounts are added to and ordered
+	out, picks := slices.Clone(own.own), own.picks
 	for _, a := range Accounts() {
 		if _, taken := find(out, a.ID); taken || picks[a.ID].Hidden {
 			continue
@@ -1212,7 +1245,41 @@ func allProviders() []Provider {
 		}
 		out = append(out, a)
 	}
-	return ordered(out, f.Order)
+	return ordered(out, own.order)
+}
+
+// ownFile is providers.json's own providers, normalized, the picks it
+// keeps for signed-in accounts, and its order.
+type ownFile struct {
+	own   []Provider
+	picks map[string]Provider
+	order []string
+}
+
+// ownStored is ownOf the file, parsed and normalized once until the file
+// changes (filememo), not at each build of the list: a build is asked
+// for by every request and every poll, and the whole file's parse and
+// normalize were most of what it allocated (~10 MB of the ~110 MB two
+// minutes of an open Usage page allocated). What it returns is shared:
+// no caller changes it, nor a list or map in it. A file that is missing
+// or doesn't decode is read's way, its last good generation.
+func ownStored() ownFile {
+	f, err := filememo.Read("providers-own", Path(), parseOwn)
+	if err != nil {
+		f := load()
+		own, picks := ownOf(f)
+		return ownFile{own, picks, f.Order}
+	}
+	return f
+}
+
+func parseOwn(b []byte) (ownFile, error) {
+	f, err := parseProviders(b)
+	if err != nil {
+		return ownFile{}, err
+	}
+	own, picks := ownOf(f)
+	return ownFile{own, picks, f.Order}, nil
 }
 
 // ownOf is f's providers of the user's own, and the model picks it keeps
@@ -1274,6 +1341,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait
 	a.AccountWeights = pk.AccountWeights
 	a.MaxRPM = pk.MaxRPM
+	a.MaxSessions = pk.MaxSessions
 	a.MaxImages = pk.MaxImages
 	// how long a request to it alone is kept while it is busy
 	a.Patience = pk.Patience
@@ -2165,6 +2233,7 @@ func normalize(p Provider) Provider {
 	p.KeyOwnBalances = normalKeyOwnBalances(p.KeyOwnBalances)
 	p.KeyPriceRates = normalKeyPriceRates(p.KeyPriceRates)
 	p.KeyRateFactors = normalKeyRateFactors(p.KeyRateFactors)
+	p.EndpointPriceRates = normalEndpointPriceRates(p)
 	p.AgentAccounts = normalAgentAccounts(p.AgentAccounts)
 	p.KeyBalanceAuth = normalKeyBalanceAuth(p.KeyBalanceAuth, p)
 	if TopUpRateOK(p.TopUpRate) != "" {
@@ -2297,6 +2366,7 @@ func normalize(p Provider) Provider {
 	p.AccountWeights = normalAccountWeights(p.AccountWeights)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)
+	p.MaxSessions = min(max(p.MaxSessions, 0), MaxSessionsLimit)
 	p.MaxImages = normalMaxImages(p.MaxImages)
 	p.QuotaRest = min(max(p.QuotaRest, 0), MaxQuotaRest)
 	if p.RestCap != RestCapOff {

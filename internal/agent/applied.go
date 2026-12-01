@@ -129,8 +129,8 @@ func (a *Agent) Apply(key, v string) error {
 		return nil
 	}
 	// a found group named by its old id is written as it is listed now,
-	// auto/<model> (autoref.go)
-	if pub, ok := a.publicValue(v); ok {
+	// auto/<model> (autoref.go); the user's own setting is as they wrote it
+	if pub, ok := a.publicValue(v); ok && !f.Own {
 		v = pub
 	}
 	was := a.Values()
@@ -964,6 +964,11 @@ func (a *Agent) Disconnect() (err error) {
 		// Discord: Disconnect said done and Nowledge Mem stayed there)
 		a.forgetSetUp()
 		return nil
+	}
+	// on magpie through agents it runs that the user connected
+	// themselves: theirs to disconnect, said before anything is written
+	if err := follows(a); err != nil {
+		return err
 	}
 	// the user's say, kept till they connect it again: nothing magpie does
 	// by itself (a start's Sync, Codex's account failover) puts magpie back

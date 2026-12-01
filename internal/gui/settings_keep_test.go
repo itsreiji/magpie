@@ -145,6 +145,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		ModelHeaders:         map[string]map[string]string{"p/m": {"X-Endpoint": "ep-1"}},
 		ModelSystemPrompts:   map[string]string{"p/m": "Answer in Chinese."},
 		ModelTiers:           map[string]string{"p/m": "ultrafast"},
+		ModelUpstreams:       map[string]string{"p/m": "deepinfra/fp4"},
 		ModelEffortOverrides: map[string][]string{"p/m": {"low", "high"}},
 		ModelFastOffered:     map[string]bool{"p/m": true},
 		RedactRules:          []redact.Rule{{Kind: "prefix", Prefix: "oc_sk_"}},
@@ -254,6 +255,9 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.RedactModelDir = "/Volumes/models"            // Privacy's Advanced › models folder, moved by its own route
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
+	// Privacy's Advanced › how long and how much recorded gateway
+	// conversations are kept, each sent by its own row alone (wangdepan on X)
+	was.GatewayKeepDays, was.GatewayKeepMB = 45, 2048
 	gpuOn := true
 	was.GPURendering = &gpuOn // Settings > General's Advanced › GPU rendering, sent by that row alone
 	// Settings > Usage's Bark row has its own route (settings/bark)

@@ -2257,6 +2257,9 @@ function renderLedReq() {
   back.type = "button";
   back.append(svg("m9.5 3.5-4.5 4.5 4.5 4.5", 12, 1.7), el("span", "", t("Requests")));
   back.onclick = (e) => ledReqClose(e);
+  // the mouse's Back takes it, and Forward opens it again (backforward.js)
+  back.dataset.back = "";
+  back.forward = () => (e) => ledReqOpen(r, e);
   bar.append(back);
   const head = el("div", "led-req-head");
   const title = el("h2", "led-req-title", r.served || r.model || r.req || t(r.agentName || r.agent || "—"));
@@ -4340,6 +4343,13 @@ function sessCtxLine(s, shown) {
 // what the gateway sent its calls to, at what reasoning; line(label, value)
 // adds a line of the details
 function sessUsageDetail(d, s, line) {
+  // a conversation with subagents of its own sessions: the row's whole,
+  // then the session's own share, whose models follow
+  if (s.whole) {
+    const spent = (x) => [t("{n} tokens", { n: fmtN(usageTokens(x)) }), x.cache_read ? t("{n} cached", { n: fmtN(x.cache_read) }) : "", sessCost(x)].filter(Boolean).join(" · ");
+    line(t("Total"), spent(s.whole));
+    line(t(s.role === "subagent" ? "Subagent" : "Main agent"), spent(s));
+  }
   if (s.models?.length) {
     const m = el("div", "sess-models");
     for (const x of s.models) {
@@ -4779,9 +4789,36 @@ function hexA(hex, a) {
   return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
 }
 const sessKey = (s) => s.agent + ":" + s.id;
+// what a row shows a session spent: the whole conversation, its subagents
+// that are sessions of their own (Codex's threads) summed in (s.whole,
+// shangyuan0818 on X), else its own. The page's totals never add rows up:
+// they are the stats' calls, each spent once.
+const sessWhole = (s) => s.whole || s;
+// sessConversations is the conversations of list: a subagent that is a
+// session of its own (Codex's threads) is in the row of the conversation
+// over it, which shows it summed in (sessWhole), when that one is listed
+// too, so the rows and the count beside them are conversations, as the
+// stats count them and as Claude Code's are (shangyuan0818 on X: a
+// conversation with 86 subagents was 87 sessions). One found alone, its
+// conversation filtered out, stays; a chain that loops stays on top.
+function sessConversations(list) {
+  const byKey = new Map(list.map((s) => [sessKey(s), s]));
+  return list.filter((s) => {
+    const seen = new Set([s]);
+    for (let p = s; p.role === "subagent" && p.parent_session;) {
+      const up = byKey.get(p.agent + ":" + p.parent_session);
+      if (!up) return p === s;
+      if (seen.has(up) || seen.size > 64) return true;
+      seen.add(up);
+      p = up;
+    }
+    return seen.size === 1;
+  });
+}
 // counted the way the tokens tiles count, cache and all when the reader
-// asked for it (#2591); both lists' rows spend it (sessSpent)
-const sessTokens = (s) => usageTokens(s);
+// asked for it (#2591); both lists' rows spend it (sessSpent), the whole
+// conversation's
+const sessTokens = (s) => usageTokens(sessWhole(s));
 // a session's cost: "—" when none of its models has a known price
 function sessCost(s) {
   if (!s.models.some((m) => m.priced && (m.input || m.output || m.cache_read || m.cache_write))) return "—";
@@ -4865,10 +4902,10 @@ function renderSessions() {
   const inRange = st.keys ? new Set(st.keys) : null;
   const from = !inRange && sessDays() && st.from ? sessDate(st.from) : null;
   const q = sessQuery.trim().toLowerCase();
-  const list = all.filter((s) => byAgent(s) && (!sessFolder || s.cwd === sessFolder) &&
+  const list = sessConversations(all.filter((s) => byAgent(s) && (!sessFolder || s.cwd === sessFolder) &&
     (!sessModel || s.models.some((m) => m.model === sessModel)) &&
     (inRange ? inRange.has(s.agent + ":" + s.id) : !from || new Date(s.last) >= from) &&
-    (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))));
+    (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q)))));
 
   // the range's totals, of every session under the filters
   const used = rows.filter((r) => byAgent(r) && byModel(r) && byFolder(r));
@@ -5635,13 +5672,14 @@ function sessBars(box, title, items, cur, choose, name, menu) {
 // of its row: the Usage page's list and the Sessions page's (#752)
 function sessSpent(s) {
   const tokens = sessTokens(s);
+  const w = sessWhole(s);
   const num = el("div", "num" + (tokens ? "" : " none"));
   num.append(el("b", "", tokens ? fmtN(tokens) : "—"));
-  if (tokens) num.append(el("small", "", t("{a} in · {b} out", { a: fmtN(s.input), b: fmtN(s.output) }) + (s.cache_read ? " · " + t("{n} cached", { n: fmtN(s.cache_read) }) : "")));
-  const sc = sessCost(s);
+  if (tokens) num.append(el("small", "", t("{a} in · {b} out", { a: fmtN(w.input), b: fmtN(w.output) }) + (w.cache_read ? " · " + t("{n} cached", { n: fmtN(w.cache_read) }) : "")));
+  const sc = sessCost(w);
   const cost = el("div", "cost" + (sc === "—" ? " none" : ""), sc);
-  if (sc === "—") cost.title = t("No known price for {models}", { models: sessModelNames(s.models.map((m) => m.model)) || "—" });
-  else if (s.unpriced) cost.title = t("Not counted: {models}, with no known price", { models: sessModelNames(s.models.filter((m) => !m.priced).map((m) => m.model)) });
+  if (sc === "—") cost.title = t("No known price for {models}", { models: sessModelNames(w.models.map((m) => m.model)) || "—" });
+  else if (w.unpriced) cost.title = t("Not counted: {models}, with no known price", { models: sessModelNames(w.models.filter((m) => !m.priced).map((m) => m.model)) });
   return [num, cost];
 }
 

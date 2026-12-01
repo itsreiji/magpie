@@ -421,6 +421,13 @@ type Settings struct {
 	// GatewayConversations is local, opt-in recording of session traffic.
 	// Only SetGatewayConversations changes it; other saves keep local consent.
 	GatewayConversations bool `json:"gatewayConversations,omitempty"`
+	// GatewayKeepDays is how many days recorded gateway conversations are
+	// kept: 0 for GatewayKeepDaysDefault, -1 for ever (wangdepan on X).
+	// GatewayKeepMB is how much of the disk they may take, in MiB: 0 for
+	// GatewayKeepMBDefault, -1 for no limit. Both are this computer's own
+	// (KeepOwn), as the recording is (GatewayKeep, GatewayKeepBytes).
+	GatewayKeepDays int `json:"gatewayKeepDays,omitempty"`
+	GatewayKeepMB   int `json:"gatewayKeepMB,omitempty"`
 	// SessionReads is which agents' own session files magpie may read
 	// (RustCats on X: a first open listed every agent's history unasked).
 	// Nil is not settled yet (sessions.SettleReads decides it once). Only
@@ -1448,6 +1455,13 @@ type Settings struct {
 	// Absent leaves it to the vendor's list and the model's name (see
 	// provider.SetModelKind).
 	ModelKinds map[string]string `json:"modelKinds,omitempty"`
+	// ModelUpstreams is the upstream provider the user picked for one
+	// model of an OpenRouter provider, by "<provider id>/<model id>": an
+	// endpoint slug of OpenRouter's ("deepinfra/fp4", "anthropic"), sent
+	// as its provider routing field on every request for the model
+	// (weir2009 on X). Absent is OpenRouter's own choice
+	// (provider.SetModelUpstream).
+	ModelUpstreams map[string]string `json:"modelUpstreams,omitempty"`
 	// The main window's size as it last settled, width and height, so it
 	// opens at it again after a restart: the size it is restored to, kept as
 	// it was while it is maximised, and a side fitted to a smaller screen
@@ -1632,6 +1646,42 @@ func Arrange[T any](s Settings, items []T, id func(T) string) (shown, hidden []T
 		}
 	}
 	return shown, hidden
+}
+
+// GatewayKeepDaysDefault and GatewayKeepMBDefault are how long and how
+// much recorded gateway conversations are kept while GatewayKeepDays and
+// GatewayKeepMB are 0; the Most are the largest either can be set to.
+const (
+	GatewayKeepDaysDefault = 7
+	GatewayKeepDaysMost    = 36500
+	GatewayKeepMBDefault   = 256
+	GatewayKeepMBMost      = 1 << 20 // 1 TiB
+)
+
+// GatewayKeep is how long recorded gateway conversations are kept, and
+// false when they are kept for ever.
+func (s Settings) GatewayKeep() (time.Duration, bool) {
+	days := s.GatewayKeepDays
+	switch {
+	case days < 0:
+		return 0, false
+	case days == 0:
+		days = GatewayKeepDaysDefault
+	}
+	return time.Duration(min(days, GatewayKeepDaysMost)) * 24 * time.Hour, true
+}
+
+// GatewayKeepBytes is how much of the disk recorded gateway conversations
+// may take, and false when there is no limit.
+func (s Settings) GatewayKeepBytes() (int64, bool) {
+	mb := s.GatewayKeepMB
+	switch {
+	case mb < 0:
+		return 0, false
+	case mb == 0:
+		mb = GatewayKeepMBDefault
+	}
+	return int64(min(mb, GatewayKeepMBMost)) << 20, true
 }
 
 // ImageTimeoutDefault is the minutes an image is given to be drawn when
@@ -2067,6 +2117,7 @@ func (s Settings) Compact() int {
 func (s *Settings) KeepOwn(cur Settings) {
 	s.ProxyPools = cur.ProxyPools
 	s.GatewayConversations = cur.GatewayConversations
+	s.GatewayKeepDays, s.GatewayKeepMB = cur.GatewayKeepDays, cur.GatewayKeepMB
 	s.SessionReads = cur.SessionReads
 	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
@@ -2978,6 +3029,12 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if !slices.Contains(ImageResolutions, s.ImageResolution) {
 		return fmt.Errorf("an image is drawn at 1K, 2K, 4K or the model's own resolution (empty), not %q", s.ImageResolution)
+	}
+	if s.GatewayKeepDays < -1 || s.GatewayKeepDays > GatewayKeepDaysMost {
+		return fmt.Errorf("recorded gateway conversations are kept from 1 to %d days, 0 for %d or -1 for ever, not %d", GatewayKeepDaysMost, GatewayKeepDaysDefault, s.GatewayKeepDays)
+	}
+	if s.GatewayKeepMB < -1 || s.GatewayKeepMB > GatewayKeepMBMost {
+		return fmt.Errorf("recorded gateway conversations take from 1 to %d MiB, 0 for %d or -1 for no limit, not %d", GatewayKeepMBMost, GatewayKeepMBDefault, s.GatewayKeepMB)
 	}
 	if s.ClassifyTimeout < 0 || s.ClassifyTimeout > ClassifyTimeoutMost {
 		return fmt.Errorf("a routing group's classifier is given from 1 to %d seconds, or 0 for %d, not %d", ClassifyTimeoutMost, ClassifyTimeoutDefault, s.ClassifyTimeout)

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
@@ -35,9 +36,10 @@ import (
 //
 //  1. the keyring is read: a read that fails says nothing of who is in
 //     it, so the switch is refused rather than taken for "no one";
-//  2. a conversation agy or the Antigravity app wrote to in the last
-//     minute is a turn under way: refused, so no turn changes account
-//     half-way;
+//  2. a conversation agy or the Antigravity app is writing a turn to
+//     (agyTurnUnderWay) is a turn under way: refused, so no turn changes
+//     account half-way, and so is anything running on agy's sign-in
+//     (agyQuitFirst);
 //  3. the picked account's sign-in is renewed through Google with its own
 //     refresh token, as the plugin renews it; Google refusing it means
 //     the account is signed out, and refused here;
@@ -51,8 +53,13 @@ import (
 //
 // No device id is touched, and nothing of the old Antigravity IDE (its
 // state.vscdb) is either. The Antigravity app reads the keyring at start,
-// so after a switch its Agents row offers a Restart (AgySwitchedAt); it is
-// never restarted unasked.
+// so after a switch its Agents row offers a Restart (AgySwitchedAt). A
+// switch the user picks that something running holds back is not refused
+// in the GUI but made for them (SwitchLoginHow, agy_pick.go): around the
+// Antigravity app when it alone runs and is idle, quit and opened again,
+// or else once what runs has finished. magpie's own switches (agy_auto.go)
+// never quit the app. Either ends agy's idle ACP servers that an editor
+// such as Orca keeps running, which the editor starts again (agy_acp.go).
 
 // agyBusyWindow is how recently a conversation written to counts as a
 // turn under way.
@@ -81,12 +88,19 @@ func agyAccountHome(id string) string {
 type agyStored struct {
 	Token map[string]any `json:"token"`
 	Email string         `json:"id_token_email"`
+	// IDToken names the account where id_token_email isn't kept: agy's
+	// own sign-in and the Antigravity app's hold auth_method, id_token and
+	// token only (AnonymXXX, #8372)
+	IDToken string `json:"id_token"`
 }
 
 func agyParse(raw string) (agyStored, error) {
 	var s agyStored
 	if err := json.Unmarshal([]byte(raw), &s); err != nil || s.Token == nil {
 		return agyStored{}, errors.New("not a sign-in agy stores")
+	}
+	if s.Email == "" {
+		s.Email = claimString(jwtClaims(s.IDToken), "email")
 	}
 	return s, nil
 }
@@ -153,12 +167,28 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 
 // agyTurnUnderWay is a conversation agy (in the user's home, or in one
 // of homes) or the Antigravity app wrote to within agyBusyWindow, "" for
-// none. A folder that can't be read tells nothing either way.
-func agyTurnUnderWay(homes ...string) string {
+// none (agyTurnWithin).
+func agyTurnUnderWay(homes ...string) string { return agyTurnWithin(agyBusyWindow, homes...) }
+
+// agyTurnWithin is a conversation written to within window, "" for none.
+// agy and the app keep each conversation in an SQLite database in WAL
+// mode, so a turn's steps are written to its -wal, which holds them until
+// the last connection closes it: a -wal with something in it, written to
+// within window, is a turn under way. Neither of the others is one. The
+// .db itself is written as the last connection closes (its checkpoint),
+// so it is new right after agy or the app quits; and a read-only open of
+// a database closed that way, magpie's own reading of the conversation
+// for Sessions and Usage among them (OpenReadOnly), makes an empty -wal
+// (and a -shm) where there was none, so an empty one is new each time a
+// conversation is read. Both counted before, and refused a switch as "in
+// the middle of a turn" with agy and the app idle or quit
+// (jimlee0824v2 on X). A folder that can't be read tells nothing either
+// way.
+func agyTurnWithin(window time.Duration, homes ...string) string {
 	if h, err := os.UserHomeDir(); err == nil {
 		homes = append([]string{h}, homes...)
 	}
-	since := time.Now().Add(-agyBusyWindow)
+	since := time.Now().Add(-window)
 	for _, h := range homes {
 		for _, app := range []string{"antigravity", "antigravity-insiders", "antigravity-cli"} {
 			dir := filepath.Join(h, ".gemini", app, "conversations")
@@ -168,16 +198,25 @@ func agyTurnUnderWay(homes ...string) string {
 			}
 			for _, e := range es {
 				n := e.Name()
-				if !strings.HasSuffix(n, ".db") && !strings.HasSuffix(n, ".db-wal") {
+				if !strings.HasSuffix(n, ".db-wal") {
 					continue
 				}
-				if fi, err := e.Info(); err == nil && fi.ModTime().After(since) {
+				if fi, err := e.Info(); err == nil && fi.Size() > 0 && fi.ModTime().After(since) {
 					return filepath.Join(dir, n)
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// AgyTurnError is a switch of agy's sign-in held back by a turn under
+// way (agyTurnUnderWay): File is the conversation written to. The GUI
+// says it in the reader's language (code agy_turn).
+type AgyTurnError struct{ File string }
+
+func (e *AgyTurnError) Error() string {
+	return "agy or the Antigravity app is in the middle of a turn; switch once it has finished"
 }
 
 // agyBackupPath keeps what the keyring held before magpie last switched
@@ -205,6 +244,140 @@ func AgySwitchedAt() time.Time {
 func agySwitchesKeyring() bool {
 	p, err := Find(agyCLIID)
 	return err == nil && p.SwitchOnly && p.IsPlugin()
+}
+
+// AgyOn is the account agy is signed in to, read from where agy keeps its
+// sign-in (agyKeyringHere: on Windows Credential Manager's
+// gemini:antigravity), which the Antigravity app reads too: "" when none
+// is stored. where names that store. It is read only with Only switch
+// agy's sign-in on, as magpie reads and writes it then anyway: with it
+// off, "", "", nil. magpie's own list can name another account when agy
+// was signed in outside magpie (#1762), so `magpie accounts` shows this
+// one beside it.
+func AgyOn() (email, where string, err error) {
+	if !agySwitchesKeyring() {
+		return "", "", nil
+	}
+	kr, err := agyKeyringHere()
+	if err != nil {
+		return "", "agy's keyring", err
+	}
+	live, err := kr.Read()
+	switch {
+	case errors.Is(err, errAgyNoEntry):
+		return "", kr.Where(), nil
+	case err != nil:
+		return "", kr.Where(), err
+	}
+	s, err := agyParse(live)
+	if err != nil {
+		return "", kr.Where(), errors.New("it isn't a sign-in magpie can read")
+	}
+	return s.Email, kr.Where(), nil
+}
+
+// agyOnHeld is AgyOn's last reading, kept a while: the GUI's provider
+// list asks for it on every poll, and on macOS each read runs `security`.
+// A switch forgets it (forgetAgyOn), so a switch made in magpie shows at
+// once; one made outside magpie shows within agyOnFor.
+var agyOnHeld struct {
+	sync.Mutex
+	at        time.Time
+	on, where string
+	err       error
+	// gen counts forgetAgyOn: a read begun before a switch isn't kept
+	// over it
+	gen int
+}
+
+const agyOnFor = 15 * time.Second
+
+// AgyOnHeld is AgyOn, read again once agyOnFor has gone by. The keyring
+// is read outside the lock, so a slow read holds no other caller up
+// beyond its own.
+func AgyOnHeld() (email, where string, err error) {
+	if !agySwitchesKeyring() {
+		return "", "", nil
+	}
+	h := &agyOnHeld
+	h.Lock()
+	if !h.at.IsZero() && time.Since(h.at) < agyOnFor {
+		email, where, err = h.on, h.where, h.err
+		h.Unlock()
+		return email, where, err
+	}
+	gen := h.gen
+	h.Unlock()
+	email, where, err = AgyOn()
+	h.Lock()
+	if h.gen == gen {
+		h.at, h.on, h.where, h.err = time.Now(), email, where, err
+	}
+	h.Unlock()
+	return email, where, err
+}
+
+func forgetAgyOn() {
+	agyOnHeld.Lock()
+	agyOnHeld.at = time.Time{}
+	agyOnHeld.gen++
+	agyOnHeld.Unlock()
+}
+
+// AgySignIn is the account agy and the Antigravity app are signed in to,
+// beside agy-cli's accounts in magpie (MarkAgyOn): On it, Picked magpie's
+// own pick when that is another account (agy was signed in outside
+// magpie), Unread why it couldn't be read. All "" with Only switch agy's
+// sign-in off, or nothing stored.
+type AgySignIn struct {
+	On     string `json:"agyOn,omitempty"`
+	Picked string `json:"agyPicked,omitempty"`
+	Unread string `json:"agyUnread,omitempty"`
+}
+
+// MarkAgyOn marks, among agy-cli's accounts ls, the one agy is really
+// signed in to as active, read from its keyring (AgyOnHeld), in place of
+// magpie's own pick, which says only what magpie last did (#1762). The
+// GUI's rows show it, as `magpie accounts agy-cli` does. A keyring that
+// can't be read leaves ls as it is and says why.
+func MarkAgyOn(ls []Login) AgySignIn {
+	on, where, err := AgyOnHeld()
+	if err != nil {
+		return AgySignIn{Unread: fmt.Sprintf("%s: %v", where, err)}
+	}
+	if on == "" {
+		return AgySignIn{}
+	}
+	out := AgySignIn{On: on}
+	for i := range ls {
+		if ls[i].Active && !strings.EqualFold(ls[i].User, on) && out.Picked == "" {
+			out.Picked = ls[i].User
+		}
+		ls[i].Active = strings.EqualFold(strings.TrimSpace(ls[i].User), on)
+	}
+	return out
+}
+
+// AntigravitySwitchesAs is the subscription a switch of Antigravity's
+// accounts switches, from the CLI or the GUI alike: "antigravity" while
+// its built-in or the withdrawn Antigravity plugin serves them. Once the
+// built-in is retired its saved list serves nothing, and reordering it
+// moved neither agy nor the Antigravity app while saying it had (#1762):
+// agy's sign-in is switched as agy-cli's, with Only switch agy's sign-in
+// on, which writes the keyring entry both read. With agy-cli not added,
+// or that off, the switch is refused, saying which.
+func AntigravitySwitchesAs() (string, error) {
+	if _, own := pluginOfAgent("antigravity"); own || !BuiltinRetired("antigravity") {
+		return "antigravity", nil
+	}
+	id := PluginID(agyCLIID)
+	if _, ok := PluginOf(id); !ok {
+		return "", errors.New("Antigravity's built-in is retired and its saved accounts serve nothing; agy's accounts are agy-cli's, which isn't added: magpie accounts add antigravity adds it; nothing was changed")
+	}
+	if !agySwitchesKeyring() {
+		return "", errors.New("Antigravity's built-in is retired and its saved accounts serve nothing; agy and the Antigravity app are switched as agy-cli's accounts with Only switch agy's sign-in on: magpie accounts switch-only agy-cli on; nothing was changed")
+	}
+	return id, nil
 }
 
 // agyAuthOf is an agy-cli sign-in in plugin-auth.json: the email it is
@@ -247,7 +420,21 @@ func switchAgyLogin(pp plugin.Provider, user string) error {
 	}
 	email, homeID := agyAuthOf(raw)
 	if homeID == "" { // agy's own already: only the list's order moves
-		return switchSideLogin(agent, user, ls)
+		// unless agy was signed in to another account since, outside
+		// magpie: the list's order would then say agy is on an account
+		// it isn't, and magpie has no sign-in of it to give agy (#1762)
+		on, where, err := AgyOn()
+		if err != nil {
+			return fmt.Errorf("magpie couldn't read agy's sign-in in %s, so it doesn't know who agy is signed in to; nothing was changed (%v)", where, err)
+		}
+		if want := firstNonEmpty(email, user); on != "" && !strings.EqualFold(on, want) {
+			return fmt.Errorf("agy is signed in to %s, not %s: it was signed in outside magpie, which kept no sign-in of %s to give it; sign in to %s again (magpie accounts add antigravity); nothing was changed", on, want, want, want)
+		}
+		if err := switchSideLogin(agent, user, ls); err != nil {
+			return err
+		}
+		agyPickDone() // a pick held for later is replaced by this one
+		return nil
 	}
 	home := agyAccountHome(homeID)
 	if home == "" {
@@ -271,7 +458,7 @@ func switchAgyLogin(pp plugin.Provider, user string) error {
 		}
 	}
 	if f := agyTurnUnderWay(home); f != "" {
-		return errors.New("agy or the Antigravity app is in the middle of a turn; switch once it has finished")
+		return &AgyTurnError{File: f}
 	}
 	// one running keeps its account and writes it back over the switch
 	lc, lcancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -345,6 +532,7 @@ func switchAgyLogin(pp plugin.Provider, user string) error {
 		log.Printf("agy: noting the switch for Usage: %v", err)
 	}
 	log.Printf("agy: signed in to %s (was %s)", want.Email, firstNonEmpty(old.Email, "no one"))
+	agyPickDone() // a pick held for later is replaced by this one
 	return nil
 }
 
@@ -435,6 +623,9 @@ func agySwapAuth(agent, key, now, was, homeID string) error {
 		}
 	}
 	first := t
+	if ownKey == key {
+		first = o // the picked account became agy's own, its record found as that (#8372)
+	}
 	if o >= 0 && t >= 0 && ownKey != key {
 		ls[o].Home, ls[t].Home = key, ownKey
 	}

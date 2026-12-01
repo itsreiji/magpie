@@ -238,12 +238,21 @@ type RouteUsage struct {
 	// credits (WorkBuddy's usage.credit, #2512), the Routing page's as
 	// the Usage page's; nil when it said none (jiabubu on Discord)
 	Credits *float64 `json:"credits,omitempty"`
+	// Tier and TierServed: the service tier the try went out at and the
+	// one its reply said it ran at, as the ledger's row has them
+	// (usage.Record.TierSent, TierServed): a Fast or Ultrafast call costs
+	// more on the Routing page too (FunnyPartMent on X)
+	Tier       string `json:"tier,omitempty"`
+	TierServed string `json:"tierServed,omitempty"`
 }
 
-// PricingRecord lets the routing view reuse the ledger's effective prices.
-func (u RouteUsage) PricingRecord() usage.Record {
-	return usage.Record{Provider: u.Provider, ProviderKeyID: u.ProviderKeyID, Model: u.Model, Input: u.Input,
-		Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning}
+// PricingRecord lets the routing view reuse the ledger's effective prices,
+// at at, the request's time: a tier whose rate changes on a date is priced
+// at its day's (catalog.TierTimes).
+func (u RouteUsage) PricingRecord(at time.Time) usage.Record {
+	return usage.Record{Time: at, Provider: u.Provider, ProviderKeyID: u.ProviderKeyID, Model: u.Model, Input: u.Input,
+		Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning,
+		TierSent: u.Tier, TierServed: u.TierServed}
 }
 
 // GroupRef is the routing group a request asked for.
@@ -436,6 +445,10 @@ type Weighed struct {
 	CapAmount float64 `json:"capAmount,omitempty"`
 	CapCount  float64 `json:"capCount,omitempty"`
 	CapUnit   string  `json:"capUnit,omitempty"`
+	// PastCap: at or past the usage cap set on it, and not held there as
+	// the request is one the caps don't hold, Claude Code's auto mode
+	// check (capsPass, maoye_eth on X)
+	PastCap bool `json:"pastCap,omitempty"`
 	// NoCredits: held at 100% (Capped), a Codex account the user set not
 	// to spend its credits once its allowance is used up
 	NoCredits bool `json:"noCredits,omitempty"`
@@ -650,7 +663,7 @@ type planned struct {
 
 func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from provider.Protocol) Weighed {
 	w := Weighed{ID: c.rest, Provider: p.ID, Name: p.Name, Icon: p.Icon, Preset: p.Preset, Model: c.model, Fixed: c.effort, Fast: c.fast, Ultra: c.fast && c.ultra,
-		Routing: p.Routing, Fallback: fallback, Shared: c.rest != p.ID, Rank: c.rank, NoURL: c.noURL, Reserve: c.reserve, UseFirst: c.p.UseFirst}
+		Routing: p.Routing, Fallback: fallback, Shared: c.rest != p.ID, Rank: c.rank, NoURL: c.noURL, Reserve: c.reserve, UseFirst: c.p.UseFirst, PastCap: c.pastCap}
 	switch {
 	case c.p.Account != nil:
 		w.Kind, w.Who, w.Agent, w.Plan = "account", c.p.Account.User, c.p.Account.Agent, c.p.Account.Plan
@@ -1218,18 +1231,21 @@ func swapped(sent, served string) bool { return usage.Swapped(sent, served) }
 // from the last (promptCounted), and is the request's own. So are the
 // calls its advisor made at the vendor, under the advisor's model
 // (advisorRouteUsage, #6977).
-func routeUsage(id, model, keyID string, u Usage) []RouteUsage {
+// routeUsage is a try's billable usage, the try having gone out at tier
+// and its reply having said it ran at served (Try.Tier, TierServed). An
+// advisor's calls are rows of their own, at no tier, as in the ledger.
+func routeUsage(id, model, keyID string, u Usage, tier, served string) []RouteUsage {
 	// a plugin's estimate is told, never priced (Usage.real)
 	u = u.real()
 	out := advisorRouteUsage(id, keyID, u)
 	if d := u.Deferred; d != nil && d.Input+d.Output+d.CacheRead+d.CacheWrite > 0 {
 		out = append(out, RouteUsage{Provider: id, ProviderKeyID: keyID, Model: model, Input: d.Input, Output: d.Output,
-			CacheRead: d.CacheRead, CacheWrite: d.CacheWrite, Reasoning: d.Reasoning})
+			CacheRead: d.CacheRead, CacheWrite: d.CacheWrite, Reasoning: d.Reasoning, Tier: tier, TierServed: served})
 	}
 	if u.Input+u.Output == 0 {
 		return out
 	}
 	return append(out, RouteUsage{Provider: id, ProviderKeyID: keyID, Model: model, Input: u.Input, Output: u.Output,
 		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning,
-		CacheUnknown: u.cacheNotCounted(), Credits: u.Credits})
+		CacheUnknown: u.cacheNotCounted(), Credits: u.Credits, Tier: tier, TierServed: served})
 }

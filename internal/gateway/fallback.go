@@ -71,6 +71,9 @@ type candidate struct {
 	rank int
 	// capped is set on an account left out as held at its usage cap
 	capped *capHold
+	// pastCap is set on one at or past the usage cap set on it, which
+	// holds no request that passes the caps (provider.Provider.CapsPassed)
+	pastCap bool
 	// noURL is the protocol its provider's keys are all set to that the
 	// provider has no URL for (#1702): the provider is tried whole, on the
 	// URLs it has, and the routing trace says why
@@ -420,18 +423,26 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 		// (provider/codex_credits.go)
 		now := time.Now()
 		caps := map[int]*capHold{}
+		past := map[int]bool{}
 		on, unlisted, off := p.AccountsFor(model, func(a provider.AccountOn) bool {
 			h := capHeld(p, a.Provider, model, now)
 			if h != nil {
 				caps[a.Rank] = h
+			} else if p.CapsPassed {
+				// what the caps would have held, for the trace
+				past[a.Rank] = capHeld(capsSet(p), capsSet(a.Provider), model, now) != nil
 			}
 			return h != nil
 		})
 		for _, a := range on {
-			out = append(out, accountCandidate(p, a, model, nil))
+			c := accountCandidate(p, a, model, nil)
+			c.pastCap = past[a.Rank]
+			out = append(out, c)
 		}
 		for _, a := range unlisted {
-			left = append(left, accountCandidate(p, a, model, nil))
+			c := accountCandidate(p, a, model, nil)
+			c.pastCap = past[a.Rank]
+			left = append(left, c)
 		}
 		for _, a := range off {
 			barred = append(barred, accountCandidate(p, a, model, caps[a.Rank]))
@@ -443,6 +454,7 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 	// take the request (provider/key_spend.go)
 	now := time.Now()
 	spends := map[int]*capHold{}
+	past := map[int]bool{}
 	on, unlisted, off, noURL := p.KeysFor(model, func(k provider.KeyOn) bool {
 		h := spendHeld(p, k.KeyAccount, now)
 		if h == nil {
@@ -450,6 +462,9 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 		}
 		if h != nil {
 			spends[k.Rank] = h
+		} else if p.CapsPassed {
+			// what the caps would have held, for the trace
+			past[k.Rank] = keyCapHeld(capsSet(p), k.KeyAccount, model, now) != nil
 		}
 		return h != nil
 	})
@@ -466,11 +481,15 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 		return []candidate{{p: p, model: model, rest: p.ID, noURL: noURL}}, nil, nil, nil
 	}
 	for _, k := range on {
-		out = append(out, keyCandidate(p, k, model, nil))
+		c := keyCandidate(p, k, model, nil)
+		c.pastCap = past[k.Rank]
+		out = append(out, c)
 	}
 	var rest []candidate
 	for _, k := range unlisted {
-		rest = append(rest, keyCandidate(p, k, model, nil))
+		c := keyCandidate(p, k, model, nil)
+		c.pastCap = past[k.Rank]
+		rest = append(rest, c)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return keyFit(out[i].p, model, from) < keyFit(out[j].p, model, from) })
 	pool := out[:0:0]
@@ -597,6 +616,9 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 			if paused != nil {
 				ms = paused(g, ms)
 			}
+			if p.CapsPassed {
+				ms = capsPassing(ms)
+			}
 			ms = slices.DeleteFunc(ms, func(m provider.Member) bool {
 				k := m.Provider.ID + "/" + m.Model
 				if seen[k] {
@@ -613,6 +635,7 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 			continue
 		}
 		seen[fp.ID+"/"+fm] = true
+		fp.CapsPassed = p.CapsPassed
 		out = append(out, add(fp, fm, true)...)
 	}
 	out, pl.order, pl.left, _ = standInsOut(out, pl.order, pl.left, !p.NoStandIn)
@@ -998,6 +1021,13 @@ func firstAwake(cs []candidate) candidate {
 // as the user set it, whatever g's routing.
 func ownRouting(p provider.Provider, g provider.Group) bool {
 	return p.Routing != "" && p.Routing != g.Routing
+}
+
+// capsSet is p with the usage caps the user set holding it, for a request
+// that passes them (provider.Provider.CapsPassed): what they would hold.
+func capsSet(p provider.Provider) provider.Provider {
+	p.CapsPassed = false
+	return p
 }
 
 // capHeld is how the account acct of p is held at its usage cap for
@@ -2533,6 +2563,36 @@ func windowIn(served func() []provider.Entry, p provider.Provider, model string)
 	return settings.Shared().CappedOwn(p.ContextOf(model))
 }
 
+// roomIn is the most tokens a provider's model takes before it refuses a
+// request as too long, which roomy and holds weigh a request by:
+// windowIn's, and for a ChatGPT account the max_context_window its list
+// gives above that (Entry.MaxContext), unless the user set a window for
+// the model themselves. Codex holds a conversation to context_window
+// (gpt-6.2-sol's 500K) unless its model_context_window is raised, up to
+// max_context_window (872K; codex-rs models-manager's
+// with_config_overrides), and the backend takes a request that long
+// (kdajenks on X: a Pro and a Plus account were passed over for a
+// request past 500K, "longer than its 500K window", which either takes).
+// Every other provider's is windowIn's: a Copilot model's MaxContext is
+// a long tier priced above its window.
+func roomIn(served func() []provider.Entry, p provider.Provider, model string) int {
+	w := windowIn(served, p, model)
+	if p.Account == nil || p.Account.Agent != "codex" || p.Contexts[model] > 0 {
+		return w
+	}
+	cat := served()
+	for i := range cat {
+		e := &cat[i]
+		if e.Group == "" && e.Provider.ID == p.ID && (e.Model == model || e.ID == model) {
+			if e.WindowSet {
+				return w
+			}
+			return max(w, e.MaxContext)
+		}
+	}
+	return w
+}
+
 const (
 	// lastRetries is how many times the last one left is tried again after
 	// a failure that passes — a busy vendor, a dropped connection.
@@ -2669,9 +2729,9 @@ func withRoom(left []candidate, c candidate, tokens int) []candidate {
 }
 
 // holds is whether c's model may hold a request of about tokens: its
-// window isn't known, or is larger.
+// window isn't known, or the most it takes (roomIn) is larger.
 func holds(c candidate, tokens int) bool {
-	w := windowOf(c.p, c.model)
+	w := roomIn(sync.OnceValue(provider.Served), c.p, c.model)
 	return w <= 0 || tokens < w
 }
 
@@ -2711,7 +2771,7 @@ func roomy(cs []candidate, pl planned, from provider.Protocol, body []byte) (out
 		if _, ok := windows[key(c)]; ok {
 			continue
 		}
-		w := windowIn(served, c.p, c.model)
+		w := roomIn(served, c.p, c.model)
 		windows[key(c)] = w
 		if w > 0 && (least == 0 || w < least) {
 			least = w
@@ -3052,6 +3112,14 @@ func (h *holdWriter) note(k, v string) {
 		h.notes = http.Header{}
 	}
 	h.notes.Set(k, v)
+}
+
+// unnote takes back a header note set, for a value no longer known.
+func (h *holdWriter) unnote(k string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.header.Del(k)
+	h.notes.Del(k)
 }
 
 func (h *holdWriter) WriteHeader(code int) {
@@ -4061,8 +4129,9 @@ func (h *holdWriter) keepQueued() func() {
 // with no first content and nothing of it sent to the agent: the stream
 // held, or no reply begun at all. And it keeps the agent of a stream alive
 // while the vendor says nothing (keepQuiet), a vendor that says nothing
-// running no scan. The returned func ends the watch, and returns once it
-// has.
+// running no scan of its own: watch runs it (onClock), for a held
+// stream's limits to pass on time. The returned func ends the watch, and
+// returns once it has.
 func (h *holdWriter) watch() func() {
 	first := h.firstWait > 0 && h.stop != nil
 	if !first && !h.streams {
@@ -4104,6 +4173,7 @@ func (h *holdWriter) watch() func() {
 				if time.Since(began) >= keepHeldAfter || h.alive != nil && h.alive.sent {
 					h.keepQuiet()
 				}
+				h.onClock()
 				h.mu.Unlock()
 			case <-deadline:
 				deadline = nil
@@ -4127,6 +4197,24 @@ func (h *holdWriter) watch() func() {
 		close(done)
 		<-over
 	}
+}
+
+// onClock reads a held stream's limits (scan: holdThinking, holdBuffered,
+// holdLead, holdLongest, holdMost, agentQuietMost) on watch's tick, not
+// only on the vendor's next write. A Gemini model that thought and then
+// went quiet was held past holdThinking with nothing sent, as a Gemini
+// stream takes no keepalive, until the agent's own idle timeout ended the
+// request (499) and it asked again (#8358, MiniMax Code on a group of
+// gemini-4-carbon). Only what is held already is let through, as the next
+// write would have let it through: a stream with nothing held yet is left
+// for its first event to decide, an error in it still going to the next
+// candidate; one that ended, failed, was let go or handed over is the
+// gateway's to settle.
+func (h *holdWriter) onClock() {
+	if !h.stream || h.passing || h.whole || h.held.Len() == 0 || h.failure != 0 || h.ended || h.handedOver || h.slow || h.stuck != "" || h.looped != "" || h.relooped || h.ctx != nil && h.ctx.Err() != nil {
+		return
+	}
+	h.scan()
 }
 
 // keepQuiet keeps the agent of a stream alive with SSE comments while the

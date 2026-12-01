@@ -317,6 +317,9 @@ func sessionList(w io.Writer, o sessionsOpts, all []sessions.Session, now time.T
 		}
 		out = append(out, s)
 	}
+	// a row is a conversation: a Codex subagent thread is in the row of
+	// the one over it (Whole), counted with it (shangyuan0818 on X)
+	out = sessions.Conversations(out)
 	more := max(0, len(out)-o.limit)
 	out = out[:min(len(out), o.limit)]
 	if o.json {
@@ -339,11 +342,13 @@ func sessionList(w io.Writer, o sessionsOpts, all []sessions.Session, now time.T
 	rows := make([]row, len(out))
 	var wn, ww, wf, wt int
 	for i, s := range out {
-		c := cost(stats.Totals{Cost: s.Cost, Unpriced: s.Unpriced})
-		if s.Cost == 0 && s.Unpriced == 0 && s.Spent() == 0 {
+		// the whole conversation, its subagents' own sessions with it
+		all := s.Conversation()
+		c := cost(stats.Totals{Cost: all.Cost, Unpriced: all.Unpriced})
+		if all.Cost == 0 && all.Unpriced == 0 && all.Spent() == 0 {
 			c = faint.Render("—")
 		}
-		rows[i] = row{agoAt(s.Last, now), nameOf(names, s.Agent), filepath.Base(s.Cwd), trunc(oneLine(s.Title), 48), fmtTokens(s.Spent()), c}
+		rows[i] = row{agoAt(s.Last, now), nameOf(names, s.Agent), filepath.Base(s.Cwd), trunc(oneLine(s.Title), 48), fmtTokens(all.Spent()), c}
 		wn, ww, wf, wt = max(wn, len(rows[i].when)), max(ww, len(rows[i].who)), max(wf, len(rows[i].where)), max(wt, len(rows[i].tokens))
 	}
 	for _, r := range rows {

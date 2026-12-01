@@ -443,7 +443,7 @@ a request in the last minute is refused as active. Restore moves the text back
 again on the same day is refused rather than overwritten) and unhides it; it
 accepts only items that are that session's identity folders in the store.
 Delete forever keeps it hidden. The recording's promises hold in the trash:
-the hourly cleanup erases trashed gateway text past the seven days, "Delete
+the hourly cleanup erases trashed gateway text past the days kept, "Delete
 saved conversations…" erases it too (the notes stay, so Restore can still
 list the session), and `HasGatewayConversations` counts it.
 Implementation: [`internal/sessions/gateway_delete.go`](../../internal/sessions/gateway_delete.go),
@@ -695,13 +695,35 @@ transaction on a read-only connection; magpie never writes, locks or
 migrates the file. A read that fails (Dim's daemon holding it) is
 "unknown", not "no sessions": the last listing stands, cold, and so does
 each parse (`parseDim` is a grow parser and gives back the last one).
-Dim's requests through the gateway can't be matched to these sessions:
-Dim sends no session header and no `prompt_cache_key`, its session and
-request ids stay in its own recording, so they are logged with agent
-`dim` and no session. Read only, no resume or delete. Tests:
-`TestDimSessions`, `TestDimTranscript`, `TestDimBusyKeepsLastRead`,
-`TestDimDir` (rows made from Dim's own CREATE statements and event
-types; no real Dim store was on a test machine).
+Dim sends no session header and no `prompt_cache_key` (its session and
+request ids stay in its own recording), so its requests are matched to
+these sessions by the first prompt typed in the session: every request
+carries it as the first user text after Dim's `<dim-state>` messages,
+and the session keeps it as the first text block of its first
+`input/message`. The gateway keys a Dim route by it (`Route.Conv` =
+`sessions.DimConv`, read from the body as Dim sent it, `dimConv`), the
+session lists the same id among its `Convs`, and the Routing page names
+the route by it as it does dsh's (`convAgents`; quentin_hsu on X). The
+listing that names such routes (`routeSessions`) is made in the
+background, never in the page's trace: a first listing, or one after an
+upgrade that parses every session again, took seconds to minutes over a
+large history, and the Routing page stayed blank waiting for it
+(yyhhyyyyyy on X). A trace waits `convsWait` (1s) for it, then goes out
+with the owners known so far and their listing's `owners` count; the page
+sends that back, and a listing come since sends every kept route again,
+named (`TestRoutingTraceNeverWaitsForTheListing`,
+`routing-owners-again.test.cjs`). Two
+sessions opened with the same words name neither; a fork repeats its
+source's first prompt, so its requests and its source's name neither
+once both are listed; a member's requests (its task) and Dim's own
+title and suggestion calls are not matched. Read only, no resume or
+delete. Tests: `TestDimSessions`, `TestDimTranscript`,
+`TestDimBusyKeepsLastRead`, `TestDimDir` (rows made from Dim's own
+CREATE statements and event types), `TestDimSessionConvIsItsFirstPrompt`
+and the gateway's `TestDimRequestsAreKeyedByTheirFirstPrompt` and
+`TestDimRoutesCarryTheirFirstPrompt` (the rows and requests real dim
+0.1.0-alpha.30 wrote and sent against a local endpoint in a sandbox
+home), gui's `TestRoutingDimRoutesNameTheirSession`.
 
 Hermes Agent keeps its sessions as rows in each profile's `state.db`
 (SQLite in WAL mode): the home (`HERMES_HOME`, else `~/.hermes`, else
@@ -727,7 +749,8 @@ conversation was read), `TestHermesSessionsRead` in memdistill.
 The Sessions page offers an explicit, default-off recording switch. Confirmation
 discloses that prompts, replies and tool results can contain private files and
 code. The switch is a card above the session list that says what is kept and
-where (this computer only, up to 7 days and 256 MiB). It shows only where it
+where (this computer only, and for how long and how much, `gatewayKeepWords`
+in `plugins/sessions/settings.js`). It shows only where it
 applies: on an agent whose list has gateway sessions (`gateway` on a
 `/api/sessions/manage` row), in gateway mode, or while recording is on or text
 is kept. Its "Delete saved conversations…" shows while
@@ -773,20 +796,39 @@ stored. Known secrets and secret-named JSON
 fields are scrubbed, but arbitrary sensitive text is not guaranteed removable.
 Response capture uses an 8 MiB temporary spool; input is bounded to 8 MiB too.
 Normalized turns are bounded to 1 MiB on disk, individual parts to 64 KiB,
-and each daily session file to 256 MiB. A full daily session file rejects further
-recording that day. Hourly background cleanup removes expired buckets and the
-oldest files above 256 MiB; this is a soft store limit between cleanup passes.
+and each daily session file to 256 MiB, or the store's limit when that is
+lower. A full daily session file rejects further recording that day. Hourly
+background cleanup removes expired buckets and the oldest files above the
+store's limit; this is a soft store limit between cleanup passes.
 Saving a turn does not rescan the whole store, and background traversal and
 sorting do not hold the save lock.
 Capture, parsing or persistence failure does not change the model response;
 filesystem failures are logged without conversation bodies.
 
-Content older than seven days is excluded from reads. The serving gateway
+Content older than the days kept is excluded from reads. The serving gateway
 cleans up expired UTC-day buckets at startup and hourly, including with recording
 off; the daily layout means physical cleanup can lag the read cutoff by one day.
 Disable-and-clear and writes share a lock and recheck the consent generation,
 preventing an in-flight request from refilling a cleared store even if recording
 is enabled again before that request completes.
+
+How long and how much is kept is the user's (wangdepan on X):
+`Settings.GatewayKeepDays` and `GatewayKeepMB`, machine-local (`KeepOwn`),
+0 for the defaults (7 days, 256 MiB) and -1 for for ever or no limit, up to
+36500 days and 1 TiB (`Save` refuses past them). They are set in Settings ›
+Privacy's Advanced (`renderGatewayKeep`), which the Sessions page's
+Settings › names wherever the recording card shows, gateway mode included,
+and with `magpie settings set gatewayKeepDays|gatewayKeepMB`. A save that
+doesn't send them keeps them (`settingsapi.Merge`). Fewer days hide what
+falls outside at once (reads, titles), and the next hourly cleanup removes
+it, with the oldest files over a lowered size; raising either removes
+nothing, and with for ever nothing expires, the trash's text included. With no day limit the reads list the store's day
+folders instead of counting back seven, and a listing's titles index the
+store once (`gatewayWhere`). Tests: `internal/sessions/gateway_keep_test.go`,
+`TestGatewayKeepKeptAndBounded`, `TestGatewayKeepKeptUnlessSent`,
+`TestGatewayKeepListed` (the Sessions listing's `keepDays`/`keepMB`, which
+the recording card and the trash note word); browser
+`gateway-keep.test.cjs`, `sessions-to-settings.test.cjs`.
 
 `GET /api/sessions/transcript` still prefers a matching native session. Otherwise
 it reads a known gateway session's last 128 retained exchanges. A full exact
@@ -897,7 +939,7 @@ Discord). Verification: `TestCountedCountsTheWholeFile`,
 
 A gateway session without a saved Desktop name is titled by what it was
 first asked (YOU on Discord), not its `ses_…` id: `sessions.GatewayTitle` reads the first 8 complete turns of
-the oldest recorded file of it in the 7 days kept, takes the first user text
+the oldest recorded file of it in the days kept, takes the first user text
 part that isn't a `<…>` context tag, `# AGENTS.md` or an image, and makes it one
 line (`untagged`). A finished file's answer is cached by path; a growing
 `turns.jsonl` with no title yet is read again. With nothing recorded at all
@@ -1421,6 +1463,67 @@ the pack, and 2.0 to 2.2 s on a restart (shangyuan0818 on X). See
 `TestColdSessionsReadWritesOnePack`, `TestPackedCallsServeRequests` and
 `TestPackedSessionGrows`.
 
+A session deleted from the Sessions page keeps what its calls spent
+(naibo303 on Discord: agy's numbers went with its sessions). Before
+`sessions.Delete` moves a file, it reads the calls of every call source
+that is one of the session's paths or in one (`keepCallsIn` in
+[`manage.go`](../../internal/sessions/manage.go)) and keeps their numbers
+in `kept-calls/<agent>/<YYYY-MM>.json` in the config folder, each tagged
+with the trash entry; a delete that can't keep them moves nothing, and a
+move that fails takes them out again. The trash note lists the month files
+written (`kept_calls`), and Restore takes that entry's calls out of them
+once the files are back, so nothing counts twice. Delete forever and
+Empty trash keep them. Every reader of the agents' calls reads them:
+`sharedCalls` adds them to the live calls (`withKept`; so the Usage
+overview, per-agent numbers, the CSV, sync's own days and Codex's
+model/effort), and `CallSources` lists each month file as one more source,
+read by `ReadCallSource`, for the Requests page and the heatmap. A kept
+call that a live one is too (the same Claude message id, or the same
+response id, or session, time, model and tokens: `keptKey`) is left out.
+Only numbers and ids are kept (`numbersOnly`: no error text, folder or
+file path), the files are 0600 and local (neither sync nor a backup
+carries `kept-calls/`), and they are written through `lastgood.Keep` and a
+renamed temp file under a lock across magpies. A month file that doesn't
+parse reads as its `.bak`, or counts nothing when that doesn't parse
+either, and the next write copies it aside (`.bad-<time>`) before
+replacing it. A kept call is ~300 bytes, so a month of 1,000 deleted
+calls a day is ~9 MB, and a read of the last 30 days opens at most two
+files an agent; nothing is pruned by age, as Usage's All shows every day.
+A kept call has no file, so the Requests page shows it with no subagent
+and no conversation, and the Sessions page's totals, which count the
+sessions listed, don't count it. See
+[`internal/sessions/kept_calls.go`](../../internal/sessions/kept_calls.go),
+`TestDeleteKeepsWhatCallsSpent`, `TestRestoreDropsKeptCalls`,
+`TestKeptCallsHoldNoText`, `TestKeptCallsFileUnreadable`,
+`TestKeptCallsLastGood` and `TestKeptCallsAreASource`.
+
+A session file that goes on its own (Claude Code's cleanup of old
+sessions, a session removed in the agent or by hand) keeps what its calls
+spent the same way, untagged. The sweep in `pruneCalls`, before it removes
+a shard no listed file owns, and for each packed session not listed (once
+a process, `goneSeen`), keeps the calls the cache holds (`keepGone` in
+[`kept_gone.go`](../../internal/sessions/kept_gone.go)); nothing is read
+again from the agent's files, so only what magpie read before is kept. A
+file counts as gone only when it surely is (`surelyGone`): its agent is
+read, `Lstat` says it doesn't exist (any other error is unknown), its
+folder or the one above can be read, and it isn't in a WSL distro
+(`inWSL`), whose files are out of reach while it is stopped. A row of a
+file of many (OpenCode, Cursor's editor, ...) counts only with its file,
+so a session removed inside a database that is still there keeps nothing.
+A shard whose calls can't be written is left for the next sweep. A file
+moved, archived or put back is listed again under its new name, and the
+calls it has are taken out of the kept ones as soon as they are read:
+`dropRelisted` in `callSourcesOf`, before the Requests page reads its
+sources, and `withKept` (`keptDrop`) for the other readers, so nothing
+counts twice. A shard written before its agent's `callParseVersions` was
+raised is kept as that parser read it (`loadGoneCalls`): a file gone
+between a sweep and an update can't be read again, and the shard is its
+only record (maoye_eth on X, `TestGoneFileKeepsItsCallsAcrossAParseRaise`).
+A call-cache version raise that drops every shard keeps nothing of files
+already gone. See `TestGoneFileKeepsItsCalls`,
+`TestMovedFileCountsOnce`, `TestGoneInWSLKeepsNothing` and
+`TestGoneUnknownKeepsNothing`.
+
 ### Calls an app reports itself
 
 `POST /v1/magpie/usage/requests`
@@ -1823,8 +1926,29 @@ listed session is drawn, as a session with its own details, Resume and
 Delete, under its parent in the same fold; a loop of parents, a chain deeper
 than eight or a parent not listed leaves it on top. A Claude branch is drawn
 under its session the same way, and the fold names them apart ("2
-branches · 1 subagent"). The folder's count and
-checkbox cover the sessions under others. See `sessions-subagents.test.cjs`.
+branches · 1 subagent"). The folder's checkbox covers the sessions under
+others.
+
+Every count of sessions is of conversations, as Claude Code's are (a Claude
+session's subagents are files of it): a Codex thread whose chain of
+`parent_session` reaches a session in the same set is part of that one,
+nested at any depth, and its row there shows it summed in (`Session.Whole`).
+The agent picker's counts (`agentCounts`, and `CountConversations` for the
+agent shown), the folder's count, the select bar and the Delete dialog's
+count and names (`convs` in plugins/sessions/client.js), Usage › Sessions'
+list and its note (`sessConversations`), the overview's count, days, median,
+shape, tools, skills and top (`conversationsOf`, which adds each thread's
+spend, messages, calls and active time into its conversation, as Claude
+Code's subagent files are added into theirs), and the CLI's and TUI's lists
+(`Conversations`) all count it so (shangyuan0818 on X: a conversation with 86
+subagents counted 87). A Claude branch is a conversation of its own, and so
+is a thread whose conversation isn't in the set (a search found it alone), a
+loop of parents or a chain past 64. The token, cost and day totals are the
+calls', each spent once, as before. The Context tab's sessions stay a context
+window each. See `TestCodexConversationIsSummedWhole`,
+`TestCodexSubagentsCountOnce`, `TestOverviewFoldsSubagents`,
+`TestManageCountsCodexConversations`, `sessions-conversations.test.cjs` and
+`sessions-subagents.test.cjs`.
 
 Codex keeps the existing session-title precedence. Only when that leaves the
 title empty may a child thread use its parent's `spawn_agent` `task_name`,

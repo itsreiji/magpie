@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
@@ -125,6 +126,10 @@ type Field struct {
 	// leave it as it is, and a profile neither keeps nor writes it. A
 	// value the user then sets in the agent itself stays theirs.
 	Own bool
+	// Setting is what a plugin's agent says of an Own field of its own
+	// (agentplug.Setting): its row's words, kind and default, which the
+	// GUI draws in the agent's Settings box; nil for any other field
+	Setting *agentplug.Setting
 	// Rewire, when set, is how a pick of the user's (the Agents page, the
 	// CLI, the TUI) changes the field, in place of Set: Codex's "applies
 	// to" moves a connected Codex from one wiring to the other, where Set
@@ -260,6 +265,14 @@ type Agent struct {
 	// it (agyThroughApp; KorwinTeo on X). "" when no app does. Only a row
 	// not connected reads it.
 	ThroughApp func() string
+	// Runs are the agents installed here whose own settings this one runs
+	// on, so it is on magpie exactly when they are and switches with them
+	// (Orca runs the user's Codex and Claude Code: orca.go). OffTakes are
+	// the ones its Disconnect takes off magpie with it. Linked and Along
+	// name them for the Agents page and the CLI to say so (eerttreeeert
+	// on X: Codex and Orca switched each other with nothing said why).
+	Runs     func() []*Agent
+	OffTakes func() []*Agent
 	// EndFailover takes out what account failover wrote, for magpie
 	// quitting: left there, the agent would be pointed at a gateway that
 	// no longer answers, and retry till magpie is open again (Leon920717

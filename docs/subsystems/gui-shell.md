@@ -356,8 +356,15 @@ A folded fold of accounts, live, also says what they have left together,
 first in its line, with a bar under it like an account row's (`foldQuota`,
 chen2652 on Discord): the Usage page's readings of its accounts (`cardOf`)
 put together by quotaall.js's `mergeQuotas`, the same as the Usage page's
-"All N accounts" strip, its tightest window that says a share as the figure
-and the bar, then when that window first starts again, the soonest of the
+"All N accounts" strip. The figure and the bar are the tightest window
+that says a share of those that stop the accounts, as routing goes by
+them (`stopping`): each account's windows less those its plugin sets
+`aside` (a pool's window, Antigravity's, stands for its models'), put
+together again. WorkBuddy's plan credits and extra credits are set aside
+beside its Total credits, and the bar was the plan's, used up, empty over
+accounts with 72.1% of their credits left (chen on Discord;
+`routing-fold-binding-window.test.cjs`). With none of those saying a
+share, every window is weighed. Then comes when that window first starts again, the soonest of the
 accounts' ("renews in 2h", as an account's row says it; Sdsi134a on X),
 every window and when the first of them resets on hover. With that figure
 used up, each other window that says a share and has some left follows it
@@ -390,6 +397,23 @@ keys and `provider/model@` for accounts on the stage, `provider/*` and
 `provider/@` in the list, and `group/<id>` for a heading. Display only: the
 gateway's order and choice of seat don't change. Two stay two rows. See
 `routing-keys-fold.test.cjs` and `routing-group-fold.test.cjs`.
+
+With more than one route on the stage, each has a heading (`li.rt-sub
+rt-route`, `ways`), open whatever its length. A route alone on the stage
+has none, unless its rows, open, are `TALL` (9) or more and run past the
+window's foot (skingstyle48487 on X: a group of 13 providers, and of 20,
+took more than a screen with its wires). Then it gets its heading,
+folded: how many it routes to, who answered, a request flying to it.
+That is measured once per route while the page is open (`tallOf`,
+`measureTall`, after `render` fills the rows in and before the frame is
+painted, with the width marks set and every row drawn for the reading),
+so a request, a new account or a resize never folds or opens it under
+the reader. A route with a fold or group in the group the reader opened
+(`keysOpen`) is not folded over it: a fold of 53 keys opened and the page
+reloaded show the 53 keys (`routing-keys-fold.test.cjs`). A heading a reader opens or folds is kept as any other
+(`route/group/<id>`, `route/<provider>`); Expand's Models and Accounts
+open it. No setting: a group that fits keeps its rows as before. See
+`routing-big-group-fold.test.cjs`.
 
 How far the stage opens is the reader's to pick (ipsikent on X: often only
 which model a route uses matters). Expand, at the end of the stage's top
@@ -575,7 +599,12 @@ members: what is left of that provider's accounts together
 Discord): the provider's name, a bar as long as what is left (empty
 when used up) and "1,145 / 1,500 credits left" or "7d 62% left". The
 figure is the tightest window a day long or more, or a shorter one
-that is used up; a plugin's `aside` windows are left out. Each part has
+that is used up, of the windows that stop the accounts (`stopping`, as
+for a fold): a plugin's `aside` windows are left out, and an account
+with only its plan's credits (a WorkBuddy AI account with no extra ones)
+isn't added to the others' Total credits. `aside` reaches the page in
+each window's json (`QuotaWindow.Aside`); before, it didn't, and the
+line said WorkBuddy's plan credits, used up. Each part has
 a column of one width on every row, so the bars line up down the page.
 Every window and the account count are in the line's tooltip. A
 provider with one account read shows that account's own windows.
@@ -1108,8 +1137,36 @@ on `#view-groups`, cleared once the page is hidden) and always where the
 header has no tab of its own for the page; beside the sidebar, opened from
 its own tab, it has none. Escape does the same while the button shows and
 nothing on the page takes it: not in a field, nor with a group's editor,
-Import or Select open, nor under a modal. The app has no ⌘[ anywhere, so
-none here (`routing-groups-back.test.cjs`).
+Import or Select open, nor under a modal (`routing-groups-back.test.cjs`).
+⌘[ and the mouse's Back take it too, as every sub-page's back control
+(below).
+The mouse's side buttons go Back and Forward through the window's sub-pages
+as a browser's do (xMopf7RF on X: Usage › Requests › a request, whose
+`‹ Requests` the Back button didn't take), and so do ⌘[ / ⌘] on the Mac and
+Alt+← / Alt+→ elsewhere, outside a text field. The app keeps no history
+(`show` only replaces the URL), so one handler, `backforward.js` (imported
+by app.js in the window, not the panel or a browser page), takes Back as
+the back control in sight: an element marked `data-back`, a page's own
+before the header's `#navBack` (a request's `.led-req-back`, a redaction's
+detail, Routing's `.rt-gback` and a shared group's). It runs the control's
+`onclick` with the reader's event, so the page's own guard asks before
+unsaved work goes (Routing's group editor, the provider editor through
+`show`) and `scrollOnPurpose` puts the list back where it was. A control's
+`forward()`, read before Back runs, says how to open again what Back closed;
+Forward is offered only while the page is still the one Back left, so
+anything opened meanwhile drops it. Nothing happens, and nothing scrolls,
+with no back control in sight, under a dialog or menu, or while one runs.
+`#navBack`'s click moved into the module too. Engines differ in what they
+hand the page: Chromium (WebView2) sends button 3 and 4 and would go back in
+its own history on the mouseup, so that is cancelled; the Mac's WebKit
+sends button 3 and 4 as mousedown, mouseup and auxclick (tried on mote with
+CGEvent's other buttons); WebKitGTK 2.52 sends both as button 0 with only
+an auxclick (its `WebEventFactory` knows buttons 1 to 3), so on the GTK 3
+build `side_buttons` in [`titlebar_gtk3.go`](../../internal/gui/titlebar_gtk3.go)
+connects to the web view's `button-press-event`, which runs before
+WebKit's, and sets `window.magpieSide` to which button it was for the
+auxclick that follows. The GTK 4 build and native WebView2 weren't tried.
+See `back-forward.test.cjs`.
 The page's New group goes through `newGroup`, which asks before replacing a
 dirty group draft; Cancel retains the draft and Discard opens the new editor.
 `newGroupWith` applies the same guard when creating a group from a model and
@@ -1657,15 +1714,24 @@ while the new version starts (#4521). See `TestUpdateInATerminalRestartsTheAppWi
 A restart magpie makes by itself (Settings' Restart automatically,
 `magpie update` from a terminal, a Remote magpie's ask, another copy
 replacing this one's binary; `restartBySelf` in
-[`update.go`](../../internal/gui/update.go)) comes back in the tray
-alone, with no window, on every system, and takes no focus
-([`quiet_restart.go`](../../internal/gui/quiet_restart.go)). It used to
-bring the window back when it was up (#2096), minimised if it was
-(#3495), and eating_dream on X, with checks every half hour, had it put
-back over their work after every update. A restart the user clicked
-opens the window as it was. An older version restarting into this one
-still asks for its window as it was, and its mark (`<seconds>
-minimised`) is still read. See `TestRestartBySelfComesBackToTheTray`.
+[`update.go`](../../internal/gui/update.go)) brings the main window
+back when it was open (StringKe on X: after an update only the menu bar
+icon was left), at its saved place and size, maximised if it was
+(`placeMain`), and leaves it closed when it was closed (`mainAsLeft`,
+`bySelfWindow`). A window minimised at the restart comes back minimised
+on Windows (#3495) and not at all on the Mac (#5926). The window comes
+back behind the app in front, so it never covers the user's work
+(eating_dream on X, who had it put back over their work after every
+update, which is why 269e54de5 brought nothing back for a while): on
+the Mac `showQuietly` shows it through Wails, so its close button
+works, at alpha 0, orders it back and restores its alpha (`showBehind`
+in [`space_darwin.go`](../../internal/gui/space_darwin.go)); on
+Windows the no-activate hook keeps it from activating. Linux brings
+none back, since its quiet show still asks for focus (#6634). The mark
+(`<seconds>[ minimised]`, [`quiet_restart.go`](../../internal/gui/quiet_restart.go))
+tells the new version the restart was quiet. A restart the user clicked
+opens the window as it was. See `TestRestartBySelfBringsTheWindowBack`
+and `TestQuietShowStaysBehind` (an AppKit run).
 
 A restart magpie makes by itself also waits while the user is using one of
 magpie's own windows (BESTLJP0412 on X: the window closed and came back
@@ -1690,8 +1756,13 @@ or, without handover, settles after a request, and the window alone when
 nothing is in flight (T3tzuu on X: no Claude subscription, and the line
 named its replies). A restart the user asked for (the pill,
 Settings › Version, the tray) never waits for it. A window left open
-and unused for longer is not in use, so the restart still comes. See
+and unused for longer is not in use, so the restart still comes. It
+also waits while the main window is full screen (StringKe on X: the
+window came back out of its Space, `heldAt` asks `inFullscreen`, set in
+app.go; `fullHeld` lets `/api/update` say `using` without asking the
+main thread under the updater's lock). See
 `TestAutoRestartWaitsWhileTheWindowIsUsed`,
+`TestAutoRestartWaitsWhileTheWindowIsFullScreen`,
 `TestTerminalUpdateWaitsWhileTheWindowIsUsed` and `update-using.test.cjs`.
 
 The app and `magpie web` open together each have an updater of their own

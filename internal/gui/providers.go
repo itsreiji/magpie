@@ -102,6 +102,9 @@ type modelJSON struct {
 	Tier     string `json:"tier,omitempty"`
 	CanFast  bool   `json:"canFast,omitempty"`
 	CanUltra bool   `json:"canUltra,omitempty"`
+	// Upstream is the provider at OpenRouter the user sends the model to
+	// (provider.SetModelUpstream), "" for OpenRouter's own choice
+	Upstream string `json:"upstream,omitempty"`
 	// Listed is the reasoning levels the vendor's list gives a model the
 	// user said takes others (Override, provider.ModelEffortOverrides,
 	// #8107), which Efforts are then. FastOffered is the user's word that
@@ -350,6 +353,9 @@ type providerJSON struct {
 	// headers of their own (provider.SetModelHeaders); a signed-in
 	// account's and a plugin's carry their sign-in's
 	TakesModelHeaders bool `json:"takesModelHeaders,omitempty"`
+	// PicksUpstream: a key's provider at openrouter.ai, whose models can
+	// each be sent to one provider of OpenRouter's (provider.PicksUpstream)
+	PicksUpstream bool `json:"picksUpstream,omitempty"`
 	// DecideAPIKind: a provider whose models can each be asked on its
 	// System One URL once it has one beside a conversation URL
 	// (provider.DecideAPI); the editor offers System One then
@@ -514,6 +520,9 @@ type providerJSON struct {
 	// how many requests each key or account sends the vendor in any
 	// minute, 0 for no limit (coeo91 on Discord)
 	MaxRPM int `json:"maxRPM,omitempty"`
+	// how many conversations each key or account serves at once, 0 for
+	// no limit (provider.Provider.MaxSessions)
+	MaxSessions int `json:"maxSessions,omitempty"`
 	// MaxImages is how many images one request to it may carry, by the
 	// user's word: by model id, "*" for all (provider.Provider.MaxImages)
 	MaxImages map[string]int `json:"maxImages,omitempty"`
@@ -535,6 +544,11 @@ type providerJSON struct {
 	// what each key's read group rate is multiplied by, by its id, where
 	// it isn't 1 (@YIXIE233 on X)
 	KeyRateFactors map[string]float64 `json:"keyRateFactors,omitempty"`
+	// each API's own rate on the official price, by chat, responses,
+	// anthropic or gemini, and the APIs it has, where it has two or more
+	// to rate apart (@iXerol on X)
+	EndpointPriceRates map[string]float64 `json:"endpointPriceRates,omitempty"`
+	RateEndpoints      []string           `json:"rateEndpoints,omitempty"`
 	// the account or key each agent set to one uses, by the agent's id
 	// (nb5p on Discord)
 	AgentAccounts map[string]string `json:"agentAccounts,omitempty"`
@@ -708,6 +722,9 @@ type accountJSON struct {
 	// (provider.UsageWithheld), so each row says why, not "No allowance
 	// reported" (KorwinTeo on X)
 	NoUsage bool `json:"noUsage,omitempty"`
+	// agy-cli's: the account agy and the Antigravity app are really
+	// signed in to, which its row is marked by (provider.MarkAgyOn, #1762)
+	provider.AgySignIn
 }
 
 // agentNamed is agent.Find among the agents built once for the request
@@ -976,6 +993,10 @@ type providersJSON struct {
 	// Moved is the agents the change moved off models it stopped serving
 	// (agent.Reseat), for the page to say so.
 	Moved []agent.Move `json:"moved,omitempty"`
+	// AgyPick is what became of a pick of agy's account something running
+	// held back: made around the idle Antigravity app, or kept to be made
+	// once it has finished (provider.SwitchLoginHow)
+	AgyPick *provider.AgyPick `json:"agyPick,omitempty"`
 	// Placed names the region of its preset a provider saved was moved to,
 	// its key refused where it was and taken there (MoveToKeyPlace).
 	Placed string `json:"placed,omitempty"`
@@ -1098,6 +1119,10 @@ func desktopNumbers(agents []agentUse) map[string]string {
 	return out
 }
 
+// markAgyOn is provider.MarkAgyOn, which a test replaces: it reads agy's
+// keyring.
+var markAgyOn = provider.MarkAgyOn
+
 func providerInfo(p provider.Provider, agents []agentUse) providerJSON {
 	return providerInfoWith(p, p.Listing(), agents, desktopNumbers(agents))
 }
@@ -1112,12 +1137,12 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		ID: p.ID, Name: p.Name, Icon: p.Icon, IconFrom: p.IconFrom, Preset: p.Preset, Host: p.Host(),
 		Chat: p.Chat, Responses: p.Responses, Anthropic: p.Anthropic, Gemini: p.Gemini, Decide: p.Decide, BaseAPI: p.BaseAPI, ModelTest: p.ModelTest(), TestsAs: p.TestClients(), TestPicks: p.TestPicks(), DecideTest: p.AsksDecideModels(), MarksKinds: p.MarksKinds(),
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
-		Proxy: p.Proxy, AccountProxies: p.AccountProxies, KeyProxyPools: p.KeyProxyPools, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, DecideAPIKind: p.DecideAPIKind(),
+		Proxy: p.Proxy, AccountProxies: p.AccountProxies, KeyProxyPools: p.KeyProxyPools, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitch, Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.ThisDevice, CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, FreeOnly: p.FreeOnly && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
-		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, AgentAccounts: p.AgentAccounts,
+		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
-		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxImages: p.MaxImages,
+		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages,
 		Outputs: provider.OutputsOf(p.ID), Compacts: provider.CompactsOf(p.ID),
 	}
 	if p.Account != nil && p.Account.Agent == p.ID {
@@ -1311,6 +1336,9 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 			out.Account.Agent, out.Account.Builtin = p.ID, pp.ID
 			out.Account.NoUsage = provider.UsageWithheld(pp.ID)
 			out.Account.Logins = provider.Logins(p.ID)
+			if pp.ID == provider.AgyCLIID {
+				out.Account.AgySignIn = markAgyOn(out.Account.Logins)
+			}
 			if out.Icon == "" || out.Icon == "generic" {
 				out.Icon = out.Account.Icon
 			}
@@ -1438,6 +1466,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 			j.Headers = held.ModelHeaders[ref]
 		}
 		j.System = held.ModelSystemPrompts[ref]
+		j.Upstream = held.ModelUpstreams[ref]
 		if j.CanFast = provider.CanFast(p, m.ID); j.CanFast {
 			j.Tier = held.ModelTiers[ref]
 			j.CanUltra = provider.UltraOn(p, m.ID, ultraModels())
@@ -1934,6 +1963,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	groupRoutes(mux)
 	localHostsRoutes(mux)
 	catalogModelsRoutes(mux)
+	openRouterUpstreamRoutes(mux)
 	// how each key's or account's requests stand under its limit on
 	// requests at once (#892), read every two seconds while a provider's
 	// rows are shown; empty when the gateway runs elsewhere
@@ -2242,6 +2272,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// vendor in any minute: a number, 0 or null for no limit; a
 			// save that leaves it out keeps it
 			MaxRPM json.RawMessage `json:"maxRPM"`
+			// MaxSessions is how many conversations each key or account
+			// serves at once: a number, 0 or null for no limit; a save
+			// that leaves it out keeps it
+			MaxSessions json.RawMessage `json:"maxSessions"`
 			// Limit, for accountconcurrency: the account's or key's own
 			// limit, 0 for none, null for the provider's (#892)
 			Limit *int `json:"limit"`
@@ -2666,6 +2700,16 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				return
 			}
 			in.MaxRPM = rpm
+			sessions, keepSessions, err := queueOf(req.MaxSessions, "conversations at once")
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			if err := provider.CheckSessions(sessions); err != nil {
+				fail(rw, err)
+				return
+			}
+			in.MaxSessions = sessions
 			rate, keepRate, err := priceRateOf(req.PriceRate)
 			if err != nil {
 				fail(rw, err)
@@ -2697,6 +2741,18 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			for k, f := range in.KeyRateFactors {
 				if bad := provider.KeyRateFactorOK(f); bad != "" {
 					fail(rw, fmt.Errorf("%s, not %v (key %s)", bad, f, k))
+					return
+				}
+			}
+			// each API's own rate (@iXerol on X): {} takes them all off,
+			// left out they are kept
+			for k, r := range in.EndpointPriceRates {
+				if ep, err := provider.ParseEndpoint(k); err != nil || string(ep) != k {
+					fail(rw, fmt.Errorf("an API is chat, responses, anthropic or gemini, not %q", k))
+					return
+				}
+				if bad := provider.KeyPriceRateOK(r); bad != "" {
+					fail(rw, fmt.Errorf("%s, not %v (%s)", bad, r, k))
 					return
 				}
 			}
@@ -2864,6 +2920,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if keepRPM && old != nil {
 					in.MaxRPM = old.MaxRPM
 				}
+				if keepSessions && old != nil {
+					in.MaxSessions = old.MaxSessions
+				}
 				if keepRate && old != nil {
 					in.PriceRate = old.PriceRate
 				}
@@ -2881,6 +2940,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 				if in.KeyRateFactors == nil && old != nil {
 					in.KeyRateFactors = old.KeyRateFactors
+				}
+				if in.EndpointPriceRates == nil && old != nil {
+					in.EndpointPriceRates = old.EndpointPriceRates
 				}
 				if keepWins && old != nil {
 					in.RateWindows = old.RateWindows
@@ -3782,24 +3844,33 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/login/usage", func(rw http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		// and each account's daily check-in, for its row's Check in now
+		// and each account's daily check-in, for its row's Check in now,
+		// and when each window began, for the time gone by on its meter
+		// (fysly on X)
 		agent := r.URL.Query().Get("agent")
-		writeJSON(rw, provider.LoginCheckins(agent, provider.WithCapped(provider.LoginUsageShown(ctx, agent))))
+		writeJSON(rw, provider.LoginCheckins(agent, provider.WithWindowStartsOf(provider.WithCapped(provider.LoginUsageShown(ctx, agent)), usage.Clock())))
 	})
 	// Switching the account an agent is signed in to, among those magpie
 	// remembers, and forgetting one.
 	mux.HandleFunc("POST /api/login/{action}", func(rw http.ResponseWriter, r *http.Request) {
+		if r.PathValue("action") == "forget-many" {
+			forgetSelectedLogins(rw, r)
+			return
+		}
 		var in struct{ Agent, User string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
 		var change func() error
+		// a pick of agy's account that what runs held back
+		var agyPick *provider.AgyPick
 		switch r.PathValue("action") {
 		case "switch":
 			change = func() error {
-				err := provider.SwitchLogin(in.Agent, in.User)
-				if err == nil {
+				pick, err := provider.SwitchLoginHow(in.Agent, in.User)
+				agyPick = pick
+				if err == nil && (pick == nil || !pick.Waiting) {
 					provider.NoteReordered(in.Agent)
 				}
 				return err
@@ -3830,7 +3901,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		agent.SyncCatalogSoon()
 		st := providersState()
 		st.Moved = moved
+		st.AgyPick = agyPick
 		writeJSON(rw, st)
+		st.AgyPick = nil  // this answer's alone
 		keepProviders(st) // as a provider action's: the panel's switch draws it
 	})
 	// whether a Claude subscription's runs are Claude Code's interactive
@@ -4402,6 +4475,34 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	})
 }
 
+func forgetSelectedLogins(rw http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Agent string
+		Users []string
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&in); err != nil {
+		fail(rw, err)
+		return
+	}
+	var results []provider.LoginRemoval
+	moved, err := agent.Reseat(func() (err error) {
+		results, err = provider.ForgetSelectedLogins(in.Agent, in.Users)
+		return err
+	})
+	if err != nil {
+		fail(rw, err)
+		return
+	}
+	agent.SyncCatalogSoon()
+	st := providersState()
+	st.Moved = moved
+	writeJSON(rw, struct {
+		Providers providersJSON           `json:"providers"`
+		Results   []provider.LoginRemoval `json:"results"`
+	}{st, results})
+	keepProviders(st)
+}
+
 // testRuns: the provider tests under way by the name the window gave each
 // (Run), each with what ends it: Stop ends the test's requests to the
 // vendor, here as well as by the fetch it aborts, which WebView2 doesn't
@@ -4708,6 +4809,24 @@ func agentChoicesOf(p provider.Provider) []agentChoiceJSON {
 	out := make([]agentChoiceJSON, 0, len(ids))
 	for _, a := range ids {
 		out = append(out, agentChoiceJSON{ID: a.ID, Name: a.Shown(p)})
+	}
+	return out
+}
+
+// rateEndpointsOf is the APIs p's editor rates apart, chat, responses,
+// anthropic or gemini: none where it has fewer than two, there being
+// nothing to tell apart from its price rate.
+func rateEndpointsOf(p provider.Provider) []string {
+	if p.Account != nil {
+		return nil
+	}
+	eps := p.RateEndpoints()
+	if len(eps) < 2 {
+		return nil
+	}
+	out := make([]string, len(eps))
+	for i, ep := range eps {
+		out[i] = string(ep)
 	}
 	return out
 }

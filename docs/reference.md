@@ -78,7 +78,8 @@ line; agents connected to magpie lose it when it quits.
   that agent's picker (Codex's `/model` included, its ChatGPT models too) or
   put it back; other agents still use it, and a new model is shown. Its
   "Only models I pick" switch turns the list around: the models ticked
-  when it is switched on stay, and a model added later, of any provider,
+  when it is switched on stay (every one shown, so it hides none until
+  some are unticked or the agent is narrowed to a few providers), and a model added later, of any provider,
   stays out of that agent's picker and its config until it is ticked
   (`magpie visible <agent> --only-picked`, back with `--show-new`). With
   "Add models I pick in a provider" on beside it, a model ticked in a
@@ -441,8 +442,9 @@ keeps magpie's search; Settings › Models › Web search set to magpie's
 search for models that search by themselves wins over it.
 
 `magpie usage` (and `--csv`) takes `today`, `7d`, `30d` or `all`, each from a
-local midnight, or a window ending now: `--last 24h` (any Go duration, `90m`)
-or `--days 1.5`; the CSV then holds that window's calls only (#2075).
+local midnight, or a window ending now: `--last 24h` (any Go duration, `90m`,
+or days as `1d` and `1.5 days`) or `--days 1.5`; the CSV then holds that
+window's calls only (#2075).
 
 `magpie usage` also lists **upstream provider keys** to help check upstream bills.
 Each request records the fingerprint and saved name of the key that actually
@@ -2633,9 +2635,16 @@ and switch it, as Claude Code's does. With the setting off they offer the
 switch too, naming no account: picking one asks to turn the setting on
 first. magpie renews the account with
 Google first and keeps a copy of what agy had in `agy-keyring-backup.json`
-in magpie's folder. Quit agy and the Antigravity app first: one still
-running keeps the account it started on and writes it back over the
-switch, so magpie refuses, naming what is running, and changes nothing.
+in magpie's folder. agy and the Antigravity app keep the account they
+started on and write it back over a switch, so none is made while one
+runs or a turn is under way. A pick in the window is kept instead
+(jimlee0824v2 on X): with only the Antigravity app open, idle for two
+minutes, magpie quits it, switches agy and opens it again; otherwise a
+line says what it waits for, and magpie makes the switch once that has
+quit or finished, quitting and reopening the app then if it is still
+open and idle. A turn is never cut short, and an app still asking
+something in its window after the quit is left open. `magpie accounts
+switch` refuses as before, naming what is running, and changes nothing.
 agy started with a Gemini API key or Vertex AI in its environment isn't
 switched. The warm-up sends nothing on these accounts.
 
@@ -4937,6 +4946,8 @@ The gateway and usage:
 - `client-shapes.json` — the headers the gateway last let through for each
   client, for a test from the CLI
 - `gateway-sessions-hidden.json` — gateway sessions you deleted
+- `kept-calls/` — what the calls of sessions you deleted, or whose files
+  went, spent, numbers only, so Usage still counts them
 
 Kept for the window:
 
