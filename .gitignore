@@ -11,3 +11,6 @@
 /.overlay/
 /internal/conptypair/amd64/
 /internal/conptypair/arm64/
+/.kilo/
+/.kilo2/
+/.superpowers
