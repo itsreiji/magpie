@@ -6,14 +6,15 @@
 // In order: the proxy set in magpie's settings (or "direct" for none), the
 // usual *_PROXY variables, the system's proxy (macOS network settings,
 // Windows Internet Options, a Linux desktop's GNOME gsettings or KDE
-// kioslaverc), then the login shell's *_PROXY (shell.go). Loopback is
-// never proxied, nor, unless a provider has a proxy of its own, a host on
-// the user's own network (lan.go).
+// kioslaverc), then the login shell's *_PROXY (shell.go). Legacy routes
+// bypass loopback and, unless a provider has a proxy of its own, hosts on
+// the user's own network (lan.go); an explicit pool policy bypasses neither.
 package netproxy
 
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -86,6 +87,13 @@ func ForRequest(req *http.Request) (p *url.URL, configured bool, err error) {
 	if err := Held(req.Context()); err != nil {
 		return nil, false, err
 	}
+	if HasPools(req.Context()) {
+		p, configured, err := poolProxyForRequest(req)
+		if err != nil || configured {
+			return p, configured, err
+		}
+		req = req.WithContext(WithPools(req.Context(), settings.PoolBinding{}))
+	}
 	if loopback(req.URL.Hostname()) {
 		return nil, false, nil
 	}
@@ -109,6 +117,8 @@ func ForRequest(req *http.Request) (p *url.URL, configured bool, err error) {
 }
 
 type choiceKey struct{}
+
+type poolsKey struct{}
 
 type holdKey struct{}
 
@@ -144,6 +154,7 @@ func Held(ctx context.Context) error {
 // dropped here, and so is its ask for HTTP/1.1 (WithHTTP1), its own
 // TLS identity (WithClientCert) and its host rules (WithResolve).
 func With(ctx context.Context, choice string) context.Context {
+	ctx = context.WithValue(ctx, poolsKey{}, poolPolicy{})
 	if choice = strings.TrimSpace(choice); choice == "" && choiceOf(ctx) == "" && uncheckedOf(ctx) == nil && http1Of(ctx) == nil && clientCertOf(ctx) == nil && resolveOf(ctx) == nil {
 		return ctx
 	}
@@ -161,6 +172,77 @@ func With(ctx context.Context, choice string) context.Context {
 		ctx = context.WithValue(ctx, resolveKey{}, map[string][]string(nil))
 	}
 	return ctx
+}
+
+type poolPolicy struct {
+	binding       settings.PoolBinding
+	upstreamKeyID string
+}
+
+// WithPools replaces any pool policy inherited from an outer provider scope.
+// An empty binding clears the policy; when already clear it preserves ctx.
+func WithPools(ctx context.Context, binding settings.PoolBinding) context.Context {
+	return WithPoolsForKey(ctx, binding, "")
+}
+
+// WithPoolsForKey attaches an ordered pool binding and the selected upstream
+// key identifier (used for sticky group affinity).
+func WithPoolsForKey(ctx context.Context, binding settings.PoolBinding, upstreamKeyID string) context.Context {
+	if len(binding.PoolIDs) == 0 {
+		current, ok := ctx.Value(poolsKey{}).(poolPolicy)
+		if !ok || len(current.binding.PoolIDs) == 0 {
+			return ctx
+		}
+		return context.WithValue(ctx, poolsKey{}, poolPolicy{})
+	}
+	binding.PoolIDs = append([]string(nil), binding.PoolIDs...)
+	return context.WithValue(ctx, poolsKey{}, poolPolicy{binding: binding, upstreamKeyID: upstreamKeyID})
+}
+
+// HasPools reports whether ctx carries an explicit key-bound pool selection.
+func HasPools(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	p, _ := ctx.Value(poolsKey{}).(poolPolicy)
+	return len(p.binding.PoolIDs) > 0
+}
+
+// PoolError identifies failures applying a selected egress policy without
+// exposing endpoints, credentials, or vendor response details.
+type PoolError struct {
+	Kind        string
+	SafeToRetry bool
+	Exhausted   bool
+}
+
+const (
+	PoolRetrySafeMarker = "proxy_pool_retry_safe"
+	PoolRetryStopMarker = "proxy_pool_retry_stop"
+)
+
+func (e *PoolError) Error() string {
+	if e == nil || e.Kind == "" {
+		return PoolRetryStopMarker
+	}
+	marker := PoolRetryStopMarker
+	if e.SafeToRetry {
+		marker = PoolRetrySafeMarker
+	}
+	return marker + ": " + e.Kind
+}
+
+// IsPoolError reports whether err is a sanitized proxy-pool failure.
+func IsPoolError(err error) bool {
+	var e *PoolError
+	return errors.As(err, &e)
+}
+
+// IsPoolExhausted reports whether err indicates all eligible pool members were
+// saturated, dead, or unavailable.
+func IsPoolExhausted(err error) bool {
+	var e *PoolError
+	return errors.As(err, &e) && e.Exhausted
 }
 
 // Downloads is ctx for magpie's downloads of plugins — the plugins list,
@@ -228,8 +310,8 @@ var HTTP1 func(u *url.URL) bool
 var Elsewhere func(req *http.Request) (res *http.Response, ok bool, err error)
 
 // Dispatch is a RoundTripper sending a request through base, unless its
-// context names a provider's own proxy (With): then through a clone of
-// base kept for that proxy alone. Connections are so reused among the
+// context names a pool policy (WithPools) or provider proxy (With): then
+// through an isolated transport for that route. Connections are reused among the
 // requests going through one proxy and never carried to another — HTTP/2
 // ones, which a transport shares by host whatever proxy they were dialled
 // through, among them. A move of the global proxy (the settings) drops
@@ -248,13 +330,68 @@ var Elsewhere func(req *http.Request) (res *http.Response, ok bool, err error)
 func Dispatch(base *http.Transport) http.RoundTripper {
 	lanDialCap(base)
 	v4Fallback(base)
-	return &dispatch{base: base, own: map[route]*http.Transport{}, moved: Watch()}
+	return &dispatch{
+		base: base, own: map[route]*http.Transport{}, pools: map[string]*http.Transport{},
+		relays: map[string]*http.Transport{}, moved: Watch(),
+	}
+}
+
+var dispatchPoolMu sync.Mutex
+var dispatchPools = map[*dispatch]bool{}
+
+// ClosePool drops idle connections associated with a pool after its endpoint
+// or credentials change.
+func ClosePool(id string) {
+	closePoolTransports(func(key string) bool { return strings.HasPrefix(key, id+"\x00") })
+}
+
+// CloseProxy drops pool transports referencing a saved proxy after it changes.
+func CloseProxy(id string) {
+	want := settings.ProxyRef(id)
+	closePoolTransports(func(key string) bool {
+		parts := strings.SplitN(key, "\x00", 3)
+		return len(parts) >= 2 && parts[1] == want
+	})
+}
+
+func closePoolTransports(matches func(string) bool) {
+	dispatchPoolMu.Lock()
+	dispatches := make([]*dispatch, 0, len(dispatchPools))
+	for d := range dispatchPools {
+		dispatches = append(dispatches, d)
+	}
+	dispatchPoolMu.Unlock()
+	for _, d := range dispatches {
+		d.mu.Lock()
+		for key, transport := range d.pools {
+			if matches(key) {
+				transport.CloseIdleConnections()
+				delete(d.pools, key)
+			}
+		}
+		for key, transport := range d.relays {
+			if matches(key) {
+				transport.CloseIdleConnections()
+				delete(d.relays, key)
+			}
+		}
+		if len(d.pools)+len(d.relays) == 0 && d.registered {
+			dispatchPoolMu.Lock()
+			delete(dispatchPools, d)
+			dispatchPoolMu.Unlock()
+			d.registered = false
+		}
+		d.mu.Unlock()
+	}
 }
 
 type dispatch struct {
-	base *http.Transport
-	mu   sync.Mutex
-	own  map[route]*http.Transport
+	base       *http.Transport
+	mu         sync.Mutex
+	own        map[route]*http.Transport
+	pools      map[string]*http.Transport
+	relays     map[string]*http.Transport
+	registered bool
 	// moved is whether the global proxy moved since the dispatch's last
 	// request: a move drops the idle connections, which would carry the
 	// requests after a switch through the old proxy (#4523).
@@ -274,6 +411,13 @@ type route struct {
 }
 
 func (d *dispatch) RoundTrip(req *http.Request) (*http.Response, error) {
+	if res, ok, err := poolRoute(req, d); ok {
+		return res, err
+	}
+	return d.meteredLegacy(req)
+}
+
+func (d *dispatch) legacy(req *http.Request) (*http.Response, error) {
 	if f := Elsewhere; f != nil {
 		if res, ok, err := f(req); ok {
 			return res, err
@@ -437,6 +581,12 @@ func (d *dispatch) CloseIdleConnections() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, t := range d.own {
+		t.CloseIdleConnections()
+	}
+	for _, t := range d.pools {
+		t.CloseIdleConnections()
+	}
+	for _, t := range d.relays {
 		t.CloseIdleConnections()
 	}
 }

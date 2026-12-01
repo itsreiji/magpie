@@ -932,6 +932,9 @@ func codexWindowUnder(st settings.Settings, model string) *codexRunWindow {
 
 func settingsState() settingsJSON {
 	s := settingsJSON{Settings: settings.Load(), Version: Version, Dir: tilde(settings.Dir()), Portable: settings.Portable() != "", Gateway: gateway.URL()}
+	for i := range s.Settings.ProxyPools {
+		s.Settings.ProxyPools[i].Token = ""
+	}
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
 	s.NameEnv = settings.EnvName()
 	s.Log = tilde(applog.Current())
@@ -2396,6 +2399,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	mux.HandleFunc("POST /api/proxy/check", handleProxyCheck)
 	mux.HandleFunc("POST /api/egress/check", handleEgressCheck)
 	proxyRoutes(mux)
+	proxyPoolRoutes(mux)
 	mux.HandleFunc("POST /api/pipelines/check", handlePipelineCheck)
 	mux.HandleFunc("POST /api/relay-check", handleRelayCheck)
 	mux.HandleFunc("POST /api/settings/codex-titles", func(rw http.ResponseWriter, r *http.Request) {
@@ -3675,6 +3679,9 @@ func stateSettings(s settings.Settings) settings.Settings {
 	s.TelegramToken, s.DiscordWebhook = "", ""
 	s.PushoverToken, s.PushoverUser = "", ""
 	s.UpdateHook, s.UpdateHookToken = "", ""
+	for i := range s.ProxyPools {
+		s.ProxyPools[i].Token = ""
+	}
 	return s
 }
 

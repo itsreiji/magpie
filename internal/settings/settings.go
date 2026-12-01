@@ -239,6 +239,9 @@ type Settings struct {
 	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
 	// account's) uses one. This computer's own (KeepOwn).
 	Proxies []NamedProxy `json:"proxies,omitempty"`
+	// ProxyPools are upstream-key egress pools. Their portable representation
+	// travels with providers; this local copy retains relay credentials.
+	ProxyPools []ProxyPool `json:"proxyPools,omitempty"`
 	// ProxyNames remembers each saved proxy's name by id, so a choice that
 	// outlives its proxy can still say which one it was. This computer's own.
 	ProxyNames map[string]string `json:"proxyNames,omitempty"`
@@ -2062,6 +2065,7 @@ func (s Settings) Compact() int {
 // Discord: usage turned off on a Mac came back from a Windows box that
 // shows it; Lullaby: sharing turned on at home came on at work).
 func (s *Settings) KeepOwn(cur Settings) {
+	s.ProxyPools = cur.ProxyPools
 	s.GatewayConversations = cur.GatewayConversations
 	s.SessionReads = cur.SessionReads
 	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
@@ -3045,6 +3049,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 		return err
 	}
 	if err := checkProxies(s.Proxies); err != nil {
+		return err
+	}
+	if err := checkProxyPools(s.ProxyPools); err != nil {
 		return err
 	}
 	s.ProxyNames = rememberProxyNames(s.ProxyNames, s.Proxies)

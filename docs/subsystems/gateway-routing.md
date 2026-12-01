@@ -391,6 +391,10 @@ rule. This changes the trace, not the candidates' routing order.
 `TestTraceSharedGroupKeepsItsNestedRulePath` and
 `TestRuleNamingARotateGroupKeepsItsTurns` hold these boundaries.
 
+## Per-key outbound pools
+
+The gateway still chooses a provider candidate and upstream key using the routing rules above. Once a key is selected, `Provider.Via` applies its ordered outbound proxy-pool binding. A pool failure is not a vendor refusal or quota signal; see [Proxy pools](proxy-pools.md) for pre-egress retry limits, ambiguous relay stop behavior, supported transport paths, and strict fallback. Caller Gateway keys remain a separate authorization/routing feature.
+
 ## Constraints and failure behavior
 
 - An upstream that explicitly refuses optional request fields is retried without those fields (`refusedOptional`, `unsupportedFieldList` in [`gateway.go`](../../internal/gateway/gateway.go)), and that provider's later requests on the same API leave them out while the gateway runs. NVIDIA NIM's ``Validation: Unsupported parameter(s): `enable_thinking` `` is such a refusal (#6132, shileixiansheng), as is a comma-separated list of unsupported parameters. Only named root fields are dropped: a value error, a nested location, an input echo or another provider's accepted field stays. A client's `reasoning_effort`, native `thinking` object and other fields survive when only `enable_thinking` is refused. `TestNIMUnsupportedParameterList` and `TestNIMUnsupportedThinkingRetriedWithEffort` cover the literal error, wrapped errors and high/max Chat requests, whole and streamed.

@@ -37,6 +37,7 @@ import (
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/gwtool"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/provider"
@@ -1032,6 +1033,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		// and looks up which region the Claude accounts' way out to the
 		// internet is in, through each of their proxies (internal/egress)
 		bg.Go("egress.Keep", func() { egress.Keep(ctx, provider.ClaudeProxies) })
+		bg.Go("netproxy.PoolMonitor", func() { netproxy.StartPoolMonitor(ctx) })
 		// and fetches the partner list every hour, asked for or not
 		bg.Go("provider.KeepPartnersFresh", func() { provider.KeepPartnersFresh(ctx) })
 		bg.Go("provider.KeepPluginsListed", func() { provider.KeepPluginsListed(ctx) }) // models a plugin's vendor drops or adds, while magpie runs
@@ -5202,6 +5204,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			break
 		}
+		if bytes.Contains(hw.errBody(), []byte(netproxy.PoolRetryStopMarker)) || strings.Contains(call.Error, netproxy.PoolRetryStopMarker) {
+			// A relay may have forwarded the request before its response
+			// failed. Do not send it through another credential and risk a
+			// duplicate upstream operation.
+			call.Status = http.StatusBadGateway
+			call.Error = "proxy pool could not route the request safely; no retry was attempted"
+			if bytes.Contains(hw.errBody(), []byte("pool_exhausted")) || strings.Contains(call.Error, "pool_exhausted") {
+				call.Status = http.StatusServiceUnavailable
+				call.Error = "proxy pool has no available healthy or un-saturated members"
+			}
+			try.Status, try.Error, try.Fail = call.Status, call.Error, failProxy
+			failedRow()
+			watched.attempt(call, try, c.p.ID, sent, hw, capture)
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			failTo(w, kept, from, call.Status, call.Error)
+			logged()
+			break
+		}
 		if hw.stuck != "" {
 			// the vendor said nothing for translatedQuietLongest while the
 			// agent was kept alive (keepQuiet): it is told so, and nobody
@@ -6933,6 +6953,9 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		ctx = context.WithValue(ctx, dsSentKey{}, &dsSent{})
 	}
 	res, err = s.forwardOnce(ctx, p, to, path, body, in)
+	if netproxy.IsPoolError(err) {
+		return nil, err
+	}
 	if err != nil {
 		// a Remote magpie whose computer came back at another address
 		// is asked there (provider's remote_moved.go)

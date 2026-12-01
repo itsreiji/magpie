@@ -105,6 +105,9 @@ type Bundle struct {
 	// Settings name as "@id". They travel with the providers, passwords
 	// only when the providers' keys do; nil from a magpie before them.
 	Proxies *[]settings.NamedProxy `json:"proxies,omitempty"`
+	// ProxyPools are the provider-side pool definitions. Relay tokens follow
+	// provider credential scope; health results never travel.
+	ProxyPools *[]settings.ProxyPool `json:"proxyPools,omitempty"`
 	// Sync can carry one part's credentials without changing the others'
 	// Keys policy; these are absent from older backups and whole collects.
 	ProvidersKeys *bool `json:"providersKeys,omitempty"`
@@ -342,6 +345,16 @@ func Collect(keys bool, app string) (Bundle, error) {
 	if len(proxies) > 0 {
 		b.Proxies = &proxies
 	}
+	// Pool definitions are part of providers, not local settings. A strict
+	// read prevents a damaged settings file from erasing a routing policy.
+	poolList, err := settings.ProxyPoolsStrict()
+	if err != nil {
+		return b, err
+	}
+	if len(poolList) > 0 {
+		portable := settings.PortableProxyPools(poolList, keys)
+		b.ProxyPools = &portable
+	}
 	// a settings.json that can't be read stops it too: carried as the
 	// defaults, it would put them over the settings where it is put back,
 	// or on every other computer sync mirrors it to (#2269)
@@ -352,6 +365,7 @@ func Collect(keys bool, app string) (Bundle, error) {
 		}
 		// the saved proxies hold passwords and are this computer's own (KeepOwn)
 		s.Proxies = nil
+		s.ProxyPools = nil
 		// as is the update webhook, whose address and token are its keys
 		s.UpdateHook, s.UpdateHookToken = "", ""
 		if !keys {
@@ -576,6 +590,11 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 		if b.Proxies != nil {
 			if err := settings.RestoreProxies(*b.Proxies, b.scopedKeys("providers")); err != nil {
 				return r, fmt.Errorf("putting the saved proxies in: %w", err)
+			}
+		}
+		if b.ProxyPools != nil {
+			if err := settings.RestoreProxyPools(*b.ProxyPools, b.scopedKeys("providers")); err != nil {
+				return r, fmt.Errorf("putting the proxy pools in: %w", err)
 			}
 		}
 		for name, data := range b.Icons {

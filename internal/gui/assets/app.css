@@ -3985,6 +3985,160 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .editor .proxy-row .proxy-saved[hidden] + .proxy-test { display: none; }
 .editor .proxy-pick .hint.err { color: var(--red); }
 .saved-proxy .sub { overflow-wrap: anywhere; }
+.proxy-pool-form { align-items: flex-start; }
+.proxy-pool-fields { display: flex; flex: 1 1 24rem; flex-direction: column; gap: 8px; min-width: 0; }
+.proxy-pool-fields > input, .proxy-pool-fields > textarea { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.proxy-pool-fields textarea { min-height: 58px; resize: vertical; }
+.proxy-pool-check { display: flex; align-items: center; gap: 8px; }
+/* ---- Proxy Registry ------------------------------------------------------
+   A settings surface, not a marketing one: one title, one sentence, a row of
+   pill actions, a probe line, then the table. Everything takes its colour
+   from the app's tokens so both themes come free. */
+
+/* The page's one title is the view's own head, as every other page has it:
+   an uppercase label and a plain note beside it. No second heading inside
+   the card. */
+#view-proxy-pools .row-head { gap: 8px; }
+.pr-head-note { font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* The payload traffic card: two plain notes saying what the numbers are and
+   are not, then a table of counters. Numbers right-aligned in tabular
+   figures so columns compare at a glance; the two sum rows read heavier. */
+.pr-refresh { margin-left: auto; }
+.pr-traffic-notes { padding: 10px 12px 2px; }
+.pr-traffic-notes p { margin: 0 0 6px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.pr-traffic-state { padding: 10px 12px 14px; }
+.pr-traffic-wrap { margin-top: 6px; }
+.pr-traffic-table th { white-space: nowrap; }
+.pr-traffic-table .pr-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--fg-2); }
+.pr-traffic-table th:not(:first-child) { text-align: right; }
+.pr-traffic-table .pr-route { color: var(--fg); white-space: nowrap; }
+.pr-traffic-table .pr-sum td { font-weight: 500; color: var(--fg); }
+#view-proxy-pools > #proxyTraffic { margin-bottom: 18px; }
+@media (max-width: 720px) { .pr-traffic-table { min-width: 860px; } }
+
+.pr-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding: 9px 12px 10px; border-bottom: 1px solid var(--line-2); }
+
+/* A pill action: one border, one radius, shared by the toolbar and the row
+   actions so they read as the same family. */
+.pr-pill { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--fg-2); font: inherit; font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; transition: border-color .14s, color .14s, background-color .14s; }
+.pr-pill:hover:not(:disabled) { border-color: var(--muted); color: var(--fg); background: var(--card-2); }
+.pr-pill:disabled { opacity: .55; cursor: not-allowed; }
+.pr-pill.pr-primary { border-color: transparent; background: var(--accent); color: var(--accent-fg); font-weight: 500; }
+.pr-pill.pr-primary:hover { filter: brightness(1.08); }
+.pr-icon-pill { width: 28px; justify-content: center; padding: 0; }
+.pr-dots { letter-spacing: .1em; }
+.pr-chev { font-size: 9px; opacity: .7; }
+.pr-ic { width: 13px; height: 13px; flex: none; }
+
+/* The probe line reports only what was measured. */
+.pr-probe { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 10px 12px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--card-2); }
+.pr-probe-label { font-size: 11.5px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+
+.pr-table-wrap { margin: 0 12px 12px; border: 1px solid var(--line-2); border-radius: 9px; overflow: hidden; }
+.pr-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pr-table th { padding: 7px 10px; text-align: left; font-weight: 500; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+.pr-th-check { width: 30px; }
+.pr-sort { font: inherit; font-size: 11px; color: var(--muted); padding: 0; cursor: pointer; }
+.pr-sort:hover { color: var(--fg); }
+.pr-table td { padding: 9px 10px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+.pr-row:last-child td { border-bottom: 0; }
+.pr-row:hover td { background: var(--card-2); }
+.pr-td-check { width: 30px; }
+.pr-name { color: var(--fg); font-weight: 500; }
+.pr-endpoint { max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.pr-usage { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* A status chip: word plus dot, so it never relies on colour alone. */
+.pr-status { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
+.pr-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pr-status.on { color: var(--green); background: var(--green-soft); }
+.pr-status.off { color: var(--muted); background: var(--card-2); }
+
+.pr-health { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.pr-health-mark { font-size: 11px; }
+.pr-health.ok { color: var(--green); }
+.pr-health.bad { color: var(--red); }
+.pr-health.unknown { color: var(--muted); font-weight: 400; }
+
+.pr-actions { white-space: nowrap; }
+.pr-act { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 6px; font: inherit; font-size: 11.5px; color: var(--fg-2); cursor: pointer; transition: color .12s, background-color .12s; }
+.pr-act:hover:not(:disabled) { color: var(--fg); background: var(--card-2); }
+.pr-act:disabled { opacity: .45; cursor: not-allowed; }
+.pr-act.danger { color: var(--red); }
+.pr-act.danger:hover:not(:disabled) { background: var(--red-soft); }
+.pr-act.danger:disabled { color: var(--muted); }
+
+.pr-empty-title { color: var(--fg); font-weight: 500; }
+.pr-empty-cell { text-align: center; padding: 26px 12px; }
+
+/* The modals' two-column grid for paired fields, one column on a phone. */
+.pool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.pool-grid .pool-field.full { grid-column: 1 / -1; }
+
+/* A callout states one thing: what a deploy does (info), what it needs
+   (warn), or a standing note. It is a sentence in a box, not decoration. */
+.pool-callout { margin: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--card-2); }
+.pool-callout p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--fg-2); }
+.pool-callout.info { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--accent-soft); }
+.pool-callout.warn { border-color: color-mix(in srgb, var(--amber) 40%, var(--line)); background: var(--amber-soft); }
+.pool-callout.note p { color: var(--muted); font-size: 11.5px; }
+
+@media (max-width: 720px) {
+  .pr-toolbar { justify-content: flex-start; }
+  .pr-pill, .pr-act { min-height: 44px; }
+  .pr-icon-pill { min-width: 44px; }
+  .pool-grid { grid-template-columns: minmax(0, 1fr); }
+  .pr-table-wrap { overflow-x: auto; }
+  .pr-table { min-width: 620px; }
+  .pr-endpoint { max-width: 22ch; }
+}
+
+.pool-chooser .pool-tiles { margin: 4px 0 0; }
+.pool-chooser .pool-tiles .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+/* A tile names its kind in words above the title. Reason: a per-platform
+   dot carried a colour no legend explained, which reads as data without
+   being data. */
+.pool-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-height: 66px; padding: 11px 13px; text-align: left; }
+.pool-tile b { min-width: 0; }
+.pool-kind { font-size: 11px; line-height: 1; letter-spacing: .02em; color: var(--muted); text-transform: uppercase; }
+.proxy-pool-toolbar, .proxy-pool-bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.proxy-pool-toolbar input, .proxy-pool-toolbar select { min-height: 36px; min-width: 120px; }
+.pool-group-members { display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 640px) {
+  .proxy-pool-toolbar input, .proxy-pool-toolbar select, .proxy-pool-row button, .proxy-pool-bulk button, .pool-tile { min-height: 44px; }
+  .proxy-pool-row { flex-wrap: wrap; }
+}
+.pool-tile .sub { font-size: 11px; color: var(--fg-2); line-height: 1.35; }
+/* The pool form is one vertical column: one labelled field per row. Reason:
+   a relay's settings are read and checked one value at a time, so label and
+   control must stay together and never sit in a two-column guessing game. */
+.pool-form-editor { grid-template-columns: minmax(0, 1fr); }
+.pool-form-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pool-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pool-field > label { text-align: left; font-size: 12px; color: var(--fg-2); cursor: pointer; }
+.pool-field > .fld input, .pool-field > .fld textarea,
+.pool-field > input, .pool-field > textarea, .pool-field > .pool-btn { width: 100%; min-width: 0; box-sizing: border-box; }
+.pool-field textarea { min-height: 76px; resize: vertical; }
+.pool-field > .fld { display: flex; flex-direction: column; min-width: 0; }
+.pool-field > .fld input, .pool-field > .fld textarea { width: 100%; }
+.pool-field > .fld .hint { margin-top: 3px; line-height: 1.45; }
+.pool-note { margin: 0; line-height: 1.55; color: var(--fg-2); }
+.pool-btn { display: flex; }
+.pool-btn > button { width: 100%; }
+.provider-pool-picker { display: grid; gap: 8px; min-width: 0; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.provider-pool-picker > .hint { margin: 0; }
+.provider-pool-key { display: grid; grid-template-columns: minmax(8rem, 9em) minmax(0, 1fr); align-items: start; gap: 8px 12px; min-width: 0; }
+.provider-pool-key > .who { min-width: 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 500; color: var(--fg); }
+.provider-pool-order { display: grid; gap: 5px; min-width: 0; }
+.provider-pool-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; justify-self: start; width: fit-content; max-width: 100%; min-width: 0; }
+.provider-pool-entry .sub { flex: 0 1 auto; min-width: min(8rem, 100%); max-width: 18rem; overflow-wrap: anywhere; }
+.provider-pool-order > button.text { justify-self: start; width: max-content; max-width: 100%; text-align: left; }
+.provider-pool-order > .hint { margin: 0; }
+@media (max-width: 640px) {
+  .provider-pool-picker { padding: 8px; }
+  .provider-pool-key { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
 .proxy-form { flex-wrap: wrap; }
 .proxy-form .proxy-controls { justify-content: flex-end; flex: 1 1 100%; }
 .proxy-form .proxy-credential { flex: 1 1 10rem; min-width: 0; }

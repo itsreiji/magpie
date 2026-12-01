@@ -139,6 +139,10 @@ it through the provider's maker and list prices.
 
 The provider editor's Test models, a model's right-click Test and `magpie provider test` draw a Copilot model listed with an image capability at the account's `/images/generations`, as the gateway draws it (`drawsOnImages` in [`test.go`](../../internal/provider/test.go); #5377). The saved image list (`catalog.LiveDrawers`) decides which models draw, including a name that does not say image; chat models keep their chat endpoint. The test sends one image of "a dot", with low quality for GPT Image, through the account's usual signing; a failed image request keeps that API's error and is not retried as a chat request.
 
+### Proxy pools on upstream keys
+
+Saved proxies and proxy pools are separate: pool definitions can refer to a saved forward proxy, while `Provider.KeyProxyPools` binds an ordered pool list to the stable upstream key id. This never refers to a caller's inbound Gateway key. See [Proxy pools](proxy-pools.md) for routing, strict-fallback, credential, and backup/sync behavior.
+
 ## Remote magpie
 
 The `remote-magpie` preset is of its own kind, `KindRemote` (`remote`), not

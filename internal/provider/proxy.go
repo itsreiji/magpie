@@ -26,6 +26,7 @@ import (
 // there, at its Responses URL alone (SocketTurn).
 func (p Provider) Via(ctx context.Context) context.Context {
 	ctx = netproxy.With(ctx, p.ProxyChoice())
+	ctx = netproxy.WithPoolsForKey(ctx, p.KeyPoolBinding(), keyID(p.Key))
 	if p.InsecureTLS && p.TakesInsecureTLS() {
 		ctx = netproxy.WithUncheckedTLS(ctx, p.UncheckedHosts()...)
 	}
@@ -49,6 +50,22 @@ func (p Provider) Via(ctx context.Context) context.Context {
 		}
 	}
 	return withSocket(ctx, p)
+}
+
+// KeyPoolBinding is the egress pool policy for the selected upstream key.
+// Accounts and providers without a selected key never inherit one.
+func (p Provider) KeyPoolBinding() settings.PoolBinding {
+	if p.Key == "" {
+		return settings.PoolBinding{}
+	}
+	key := keyID(p.Key)
+	if binding := p.KeyProxyPools[key]; len(binding.PoolIDs) > 0 {
+		return binding
+	}
+	if stored, ok := storedPicks(p.ID); ok {
+		return stored.KeyProxyPools[key]
+	}
+	return settings.PoolBinding{}
 }
 
 // ProxyChoice is the proxy requests made on the provider's behalf go
@@ -182,6 +199,19 @@ func keyProxies(p Provider) map[string]string {
 	return out
 }
 
+func keyProxyPools(p Provider) map[string]settings.PoolBinding {
+	var out map[string]settings.PoolBinding
+	for _, key := range p.KeyList() {
+		if binding, ok := p.KeyProxyPools[key.ID]; ok {
+			if out == nil {
+				out = map[string]settings.PoolBinding{}
+			}
+			out[key.ID] = binding
+		}
+	}
+	return out
+}
+
 // keepSignInProxy keeps the proxy an account of the subscription id was
 // signed in through, picked for that sign-in, as the one its requests go
 // through (#1663): the subscription's when the account is its only one,
@@ -243,6 +273,63 @@ func checkAccountProxies(m map[string]string) error {
 	return nil
 }
 
+func normalKeyProxyPools(m map[string]settings.PoolBinding) map[string]settings.PoolBinding {
+	var out map[string]settings.PoolBinding
+	for key, binding := range m {
+		key = strings.TrimSpace(key)
+		if !validKeyFingerprint(key) {
+			continue
+		}
+		seen := map[string]bool{}
+		ids := make([]string, 0, len(binding.PoolIDs))
+		for _, id := range binding.PoolIDs {
+			id = strings.TrimSpace(id)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		binding.PoolIDs = ids
+		if len(binding.PoolIDs) == 0 && !binding.AllowLegacyFallback {
+			continue
+		}
+		if out == nil {
+			out = map[string]settings.PoolBinding{}
+		}
+		out[key] = binding
+	}
+	return out
+}
+
+func checkKeyProxyPools(m map[string]settings.PoolBinding) error {
+	for key, binding := range m {
+		if !validKeyFingerprint(key) {
+			return fmt.Errorf("proxy pool binding has invalid upstream key id")
+		}
+		if len(binding.PoolIDs) > 32 {
+			return fmt.Errorf("proxy pool binding for key %s exceeds 32 pools", key)
+		}
+		for _, id := range binding.PoolIDs {
+			if len(id) < 3 || len(id) > 40 || strings.TrimSpace(id) != id {
+				return fmt.Errorf("proxy pool binding for key %s has an invalid pool id", key)
+			}
+		}
+	}
+	return nil
+}
+
+func validKeyFingerprint(key string) bool {
+	if len(key) != 10 {
+		return false
+	}
+	for _, c := range key {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // ProxyUse is a place a saved proxy is chosen: a provider (Account empty),
 // or an account or key of one.
 type ProxyUse struct {
@@ -276,6 +363,27 @@ func ProxyUses(id string) []ProxyUse {
 		}
 	}
 	return out
+}
+
+// ProxyPoolUses names configured upstream keys that select pool id. It reads
+// providers.json strictly so a failed read can never make deletion look safe.
+func ProxyPoolUses(id string) ([]string, error) {
+	f, err := read()
+	if err != nil {
+		return nil, err
+	}
+	var uses []string
+	for _, p := range f.Providers {
+		for key, binding := range p.KeyProxyPools {
+			if !slices.Contains(binding.PoolIDs, id) {
+				continue
+			}
+			label := p.Name + " · key " + key
+			uses = append(uses, label)
+		}
+	}
+	slices.Sort(uses)
+	return uses, nil
 }
 
 // ProxyGone is the name of a saved proxy p chooses (its own, or an

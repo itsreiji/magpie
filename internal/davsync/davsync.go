@@ -1097,6 +1097,9 @@ func hashes(b backup.Bundle) map[string]string {
 	if b.Proxies != nil && len(*b.Proxies) > 0 { // as before them, without one
 		providers = append(providers, map[string][]settings.NamedProxy{"proxies": *b.Proxies})
 	}
+	if b.ProxyPools != nil && len(*b.ProxyPools) > 0 {
+		providers = append(providers, map[string][]settings.ProxyPool{"proxyPools": *b.ProxyPools})
+	}
 	lib := b.Library
 	if lib != nil && lib.Subagents != nil && len(*lib.Subagents) == 0 { // as before them, without one
 		c := *lib
@@ -1164,7 +1167,7 @@ func syncedProviders(ps []provider.Provider) []provider.Provider {
 func unset(b backup.Bundle, p string) bool {
 	switch p {
 	case "providers":
-		return len(b.Providers) == 0 && len(b.Groups) == 0 && (b.Proxies == nil || len(*b.Proxies) == 0)
+		return len(b.Providers) == 0 && len(b.Groups) == 0 && (b.Proxies == nil || len(*b.Proxies) == 0) && (b.ProxyPools == nil || len(*b.ProxyPools) == 0)
 	case "settings":
 		var s settings.Settings
 		if b.Settings != nil {
@@ -1270,6 +1273,14 @@ func take(to *backup.Bundle, from backup.Bundle, part string) {
 				}
 			}
 			to.Proxies = &px
+		}
+		if from.ProxyPools != nil {
+			local := []settings.ProxyPool(nil)
+			if to.ProxyPools != nil {
+				local = *to.ProxyPools
+			}
+			merged := settings.MergeProxyPools(local, *from.ProxyPools, keys)
+			to.ProxyPools = &merged
 		}
 		to.ProvidersKeys = backup.Flag(keys || (to.ProvidersKeys != nil && *to.ProvidersKeys))
 		to.Keys = to.Keys || keys // the whole-bundle bit follows it, for a magpie that reads no per-part ones: it keeps the server's keys on its own upload then

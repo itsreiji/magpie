@@ -216,7 +216,8 @@ func handleProxySave(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	netproxy.CloseSSH(p.ID) // its tunnel logs in again, as saved
-	provider.ProxyEdited()  // Claude Code's env holds an address, not the name
+	netproxy.CloseProxy(p.ID)
+	provider.ProxyEdited() // Claude Code's env holds an address, not the name
 	// what it was checked as no longer says anything about it
 	proxyTestsMu.Lock()
 	delete(proxyTests, p.ID)
@@ -233,7 +234,11 @@ func handleProxyDelete(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, err)
 		return
 	}
-	s := settings.Load()
+	s, err := settings.LoadChecked()
+	if err != nil {
+		fail(rw, err)
+		return
+	}
 	var keep []settings.NamedProxy
 	for _, p := range s.Proxies {
 		if p.ID != in.ID {
@@ -243,6 +248,14 @@ func handleProxyDelete(rw http.ResponseWriter, r *http.Request) {
 	if len(keep) == len(s.Proxies) {
 		writeJSON(rw, settingsState())
 		return
+	}
+	for _, pool := range s.ProxyPools {
+		if pool.Kind == "http" && settings.ProxyID(pool.Endpoint) == in.ID {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(rw).Encode(map[string]any{"error": "the proxy is used by a proxy pool", "uses": []string{pool.Name}})
+			return
+		}
 	}
 	for _, row := range savedProxies() {
 		if row.ID == in.ID && len(row.Uses) > 0 {
@@ -258,6 +271,7 @@ func handleProxyDelete(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	netproxy.CloseSSH(in.ID)
+	netproxy.CloseProxy(in.ID)
 	proxyTestsMu.Lock()
 	delete(proxyTests, in.ID)
 	proxyTestsMu.Unlock()

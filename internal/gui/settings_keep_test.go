@@ -234,7 +234,8 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.PluginProxyCustom = "http://me:secret@plugins.example:8080"
 	was.UpdateProxyCustom = "http://me:secret@updates.example:8080"
 	was.PanelShortcut = "Ctrl+Alt+K"
-	was.Proxies = []settings.NamedProxy{{ID: "p1", Name: "Office", URL: "http://proxy.example:8080"}} // their own routes, /api/proxies/*
+	was.Proxies = []settings.NamedProxy{{ID: "p1", Name: "Office", URL: "http://proxy.example:8080"}}                                         // their own routes, /api/proxies/*
+	was.ProxyPools = []settings.ProxyPool{{ID: "pool1", Name: "Remote", Kind: "deno", Endpoint: "https://relay.example.test", Token: "kept"}} // Network > Proxy pools, saved by its own API
 	was.ProxyNames = map[string]string{"p1": "Office"}
 	was.ContextCap = 200000                           // its own route, POST /api/settings/context-cap
 	was.ContextCapAll = true                          // its own route, POST /api/settings/context-cap-mode

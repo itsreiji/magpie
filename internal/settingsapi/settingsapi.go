@@ -355,6 +355,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.UpdateProxyCustom = cur.UpdateProxyCustom // and updates'
 	in.ProxyNames = cur.ProxyNames
 	in.Proxies = cur.Proxies                           // set on its own (proxies), the password never sent to the page
+	in.ProxyPools = cur.ProxyPools                     // set on its own (proxy-pools), relay tokens never sent to the page
 	in.RequestArchive = cur.RequestArchive             // the Gateway page's, set on its own
 	in.RequestArchiveMaxMB = cur.RequestArchiveMaxMB   // in settings.json only
 	in.RequestArchiveMB = cur.RequestArchiveMB         // in settings.json only

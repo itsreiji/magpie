@@ -42,7 +42,7 @@ var settingFields = []string{
 	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "StreamOff", "Patience",
 	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted",
 	// the connection
-	"InsecureTLS", "HTTP1", "Resolve", "Proxy", "AccountProxies",
+	"InsecureTLS", "HTTP1", "Resolve", "Proxy", "AccountProxies", "KeyProxyPools",
 }
 
 var settingIndex = sync.OnceValue(func() [][]int {

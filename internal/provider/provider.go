@@ -588,6 +588,9 @@ type Provider struct {
 	// case, a key by its KeyID. One not in it follows Proxy (see
 	// ProxyChoice).
 	AccountProxies map[string]string `json:"accountProxies,omitempty"`
+	// KeyProxyPools selects ordered outbound proxy pools for upstream keys.
+	// Pool selection is separate from the legacy Proxy/AccountProxies values.
+	KeyProxyPools map[string]settings.PoolBinding `json:"keyProxyPools,omitempty"`
 	// AccountModels is, for a provider holding several accounts or keys,
 	// the models each one the user narrowed serves, and no others (#474):
 	// an account by its name in lower case, a key by its KeyID. One not in
@@ -1122,6 +1125,14 @@ func (p Provider) clone() Provider {
 	p.ReplyHeaders = slices.Clone(p.ReplyHeaders)
 	p.PassHeaders = slices.Clone(p.PassHeaders)
 	p.AccountProxies = maps.Clone(p.AccountProxies)
+	if p.KeyProxyPools != nil {
+		pools := make(map[string]settings.PoolBinding, len(p.KeyProxyPools))
+		for key, binding := range p.KeyProxyPools {
+			binding.PoolIDs = slices.Clone(binding.PoolIDs)
+			pools[key] = binding
+		}
+		p.KeyProxyPools = pools
+	}
 	p.AccountCaps = maps.Clone(p.AccountCaps)
 	p.AccountNames = maps.Clone(p.AccountNames)
 	p.KeySpendCaps = maps.Clone(p.KeySpendCaps)
@@ -1251,6 +1262,7 @@ func accountSettings(a, pk Provider) Provider {
 	// plugin's provider too (isee1_1 on Discord)
 	a.Unredacted = pk.Unredacted
 	a.Proxy, a.AccountProxies, a.AccountModels, a.AccountModelsAll = pk.Proxy, pk.AccountProxies, pk.AccountModels, pk.AccountModelsAll
+	a.KeyProxyPools = pk.KeyProxyPools
 	a.AccountCaps, a.AccountWindowCaps, a.AccountWindowAmounts = pk.AccountCaps, pk.AccountWindowCaps, pk.AccountWindowAmounts
 	a.CapStop, a.CapCareful = pk.CapStop, pk.CapCareful
 	a.UseFirst = pk.UseFirst
@@ -1426,6 +1438,9 @@ func Save(p Provider) error {
 	if err := checkAccountProxies(p.AccountProxies); err != nil {
 		return err
 	}
+	if err := checkKeyProxyPools(p.KeyProxyPools); err != nil {
+		return err
+	}
 	if p.Name == "" {
 		p.Name = p.ID
 	}
@@ -1442,6 +1457,7 @@ func Save(p Provider) error {
 		p = accountSettings(Provider{ID: p.ID, Key: key, Hidden: hiddenAccount(p.ID), Quiet: quietAccount(p.ID), Tucked: tuckedAccount(p.ID)}, p)
 	} else {
 		p.AccountProxies = keyProxies(p) // a provider of keys proxies each key apart
+		p.KeyProxyPools = keyProxyPools(p)
 		if subscriptionID(p.ID) && !stored(p.ID) {
 			// taken, it would hide that subscription once signed in
 			return fmt.Errorf("%q is the id of the %s subscription; pick another name", p.ID, p.ID)
@@ -1519,6 +1535,9 @@ func Save(p Provider) error {
 	p.Delisted = delistedWith(p, was)
 	p.DelistedAt = delistedAtWith(p, was)
 	if was != nil {
+		if p.KeyProxyPools == nil {
+			p.KeyProxyPools = was.KeyProxyPools
+		}
 		if p.Was == nil {
 			p.Was = was.Was
 		}
@@ -2135,6 +2154,7 @@ func normalize(p Provider) Provider {
 	p.Key = strings.TrimSpace(p.Key)
 	p.Proxy = strings.TrimSpace(p.Proxy)
 	p.AccountProxies = normalAccountProxies(p.AccountProxies)
+	p.KeyProxyPools = normalKeyProxyPools(p.KeyProxyPools)
 	p.AccountModels = normalAccountModels(p.AccountModels)
 	p.AccountModelsAll = normalModelsAll(p.AccountModelsAll, p.AccountModels)
 	p.AccountCaps = normalAccountCaps(p.AccountCaps)
