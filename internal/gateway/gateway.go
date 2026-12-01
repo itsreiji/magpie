@@ -10725,7 +10725,15 @@ var cacheControlField = []byte("cache_control")
 // not refused with a 400 the old translation never gave (#3835). Every
 // other request is one bytes.Contains away from this, a scan next to the
 // parse of the same body.
-func parseTranslated(from, to provider.Protocol, body []byte, advised bool) (*Request, error) {
+func parseTranslated(p provider.Provider, from, to provider.Protocol, body []byte, advised bool) (*Request, error) {
+	if from == provider.Responses && oneCallARound(p) {
+		// the searches magpie ran for agy-cli's model are left out: put
+		// back as a call and its result (searchRoundsBack), a result
+		// last in the history was read as the answer to a call agy-cli
+		// holds live, and no call of its has a ws_… id, so the next turn
+		// was refused 409 (#7264)
+		body = withoutSearchCalls(body)
+	}
 	if from == provider.Anthropic && to == provider.Anthropic && bodyHasBytes(body, cacheControlField) {
 		if req, err := readAdvised(body, true, false, advised); err == nil {
 			return afterParse(from, body, req)
@@ -10752,7 +10760,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 	// Claude Code's advisor, run by magpie for a model whose upstream
 	// can't (advisor_serve.go)
 	advised := advisedHere(r, p, from, to, model, body, wiresOf(r.Context()))
-	request, err := parseTranslated(from, to, body, advised)
+	request, err := parseTranslated(p, from, to, body, advised)
 	if err != nil {
 		return writeError(w, from, 400, err.Error()), err.Error()
 	}
@@ -10768,7 +10776,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		for _, t := range s.usable(p, model) {
 			if searchesFor(p, t, model, request) && !magpieSearches(r.Context(), p) {
 				if from == provider.Responses && (to == provider.Responses) != (t == provider.Responses) {
-					request, err = parseRequest(from, body, false, t == provider.Responses)
+					request, err = parseTranslated(p, from, t, body, advised)
 					if err != nil {
 						return writeError(w, from, 400, err.Error()), err.Error()
 					}
@@ -10813,7 +10821,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 			// a Kimi Code plan's own searches stay on it
 			r = r.WithContext(searchingOn(r.Context(), p))
 		}
-		return s.searchReply(w, r, from, p.Name, request, u, ask, search)
+		return s.searchReply(w, r, from, p, request, u, ask, search)
 	}
 	if msg := unportableVideo(to, request); msg != "" {
 		// told, not left out for the model to answer the words alone (#6135)
