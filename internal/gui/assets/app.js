@@ -9521,6 +9521,11 @@ function renderEditor(p, presetID) {
 function drawEditor(p, presetID) {
   const pr = presetID ? providers.presets.find((x) => x.id === presetID) : p?.preset ? providers.presets.find((x) => x.id === p.preset) : null;
   const isNew = !p, custom = !pr && !p?.account, decides = !!(p?.decide || pr?.decide);
+  // "Set it aside when out of quota or rate limited", its row in
+  // limitrest.js: a provider of the user's and a plugin's, a moved
+  // built-in's among them (provider.TakesLimitRestOff)
+  const restOff = custom || p?.takesLimitRestOff;
+  const restRow = () => { const at = document.createComment(""), of = draft; advIn.append(at); import("./limitrest.js").then(() => draft === of && limitRestRow({ draft, at }), statusErr); };
   // a preset added again only through "Add another"
   const another = isNew && !!pr?.added;
   // Model settings folded afresh (#868)
@@ -9817,6 +9822,8 @@ function drawEditor(p, presetID) {
     advIn.append(...priceRateField(), ...countFreeField(), ...billingField(), ...rateWindowsField());
     if (p.cline) advIn.append(...upstreamField());
     advIn.append(...unmaskRow(""));
+    // a plugin's accounts likewise (SenseNova's 429s, on X)
+    if (restOff) restRow();
     ed.append(...pluginOptionsField(subOf(a.agent)));
     // a plugin's provider is reached inside magpie: its plugin:// URLs go
     // nowhere to show or test
@@ -9865,6 +9872,7 @@ function drawEditor(p, presetID) {
       const picked = accountModelsDraft(p);
       if (picked === false) return pickError();
       const body = { id: p.id, models: chosenIds(), noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), unlisted: draft.unlisted, hiddenDrawers: draft.hiddenDrawers, hiddenVideomakers: draft.hiddenVideomakers, fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, proxy, accountProxies: own.map, keyProxyPools: draft.keyProxyPools || {}, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction ? { nativeCompaction: !!draft.nativeCompaction } : {}), ...routingOfDraft(p) };
+      if (restOff) body.limitRestOff = !!draft.limitRestOff;
       saving(saveBtn, t("Saving…"));
       saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); }); };
     bar.append(cancel, saveBtn);
@@ -10173,11 +10181,7 @@ function drawEditor(p, presetID) {
   advIn.append(sockAt);
   import("./socketrow.js").then(() => draft === certDraft && socketRow({ p, draft, at: sockAt, socketable, addressOf, remote: () => remote, show: (f) => { showSocket = f; f(); } }), statusErr);
   // off, a 429 or quota refusal rests none of its keys (LimitRestOff, zoecats)
-  if (custom) {
-    const [rtk, rcb] = tick(t("Set it aside when out of quota or rate limited"), !draft.limitRestOff);
-    rcb.onchange = () => { draft.limitRestOff = !rcb.checked; };
-    advIn.append(...field(t("Rests"), rtk, t("Off: a 429 or an out-of-quota refusal doesn't rest its keys, and the next request is sent to it as usual. For a relay whose limits pass in a moment.")));
-  }
+  if (restOff) restRow();
 
   // Errors and Streaming (passerrors.js)
   if (p ? p.takesPassErrors : custom) {
@@ -10484,35 +10488,15 @@ function drawEditor(p, presetID) {
     const balPath = input(draft.balancePath, balanceFieldOf(draft.balanceURL));
     balPath.classList.add("bal-path");
     balPath.oninput = () => { draft.balancePath = balPath.value; };
-    // asked as the form has it, before a Save: what the Usage page would show
+    // its Check balance comes with the Quota groups, from quotagroups.js
     const balPair = el("div", "pair");
     balPair.append(balPath);
-    if (p) {
-      const side = el("div", "side");
-      const check = el("button", "text action bal-check", t("Check balance"));
-      check.title = t("Ask the Balance URL now, as the form has it");
-      side.append(check);
-      balPair.append(side);
-      const res = el("div", "bal-res");
-      check.onclick = async () => {
-        check.classList.add("busy");
-        res.className = "bal-res wait"; res.textContent = "…"; res.title = "";
-        const body = { id: p.id, balanceURL: (draft.balanceURL || "").trim(), balancePath: (draft.balancePath || "").trim(), balanceMethod: draft.balanceMethod || "", noBalanceProbe: !!draft.noBalanceProbe, headers: headersOf(draft.headers) };
-        if (draft.balanceToken) body.balanceToken = draft.balanceToken;
-        else if (draft.clearBalanceToken) body.clearBalanceToken = true;
-        try {
-          const r = await api("provider/balance", body);
-          res.className = "bal-res " + (r.error ? "bad" : r.ok ? "ok" : "");
-          res.textContent = r.error ? balanceError(r.error) || r.error : r.ok ? t("Balance") + " " + r.amount : t(r.looked ? "No balance at /v1/usage or /api/usage/token" : "No Balance URL to ask");
-          if (r.looked) window.balFoundShow?.(r);
-          res.title = r.error || "";
-        } catch (e) { res.className = "bal-res bad"; res.textContent = e.message; }
-        check.classList.remove("busy");
-      };
-      balPair.append(res);
-      balPair.classList.add("wrap");
-    }
     balSlot.append(...field(t("Balance field"), balPair, t("Where the amount is in the reply, e.g. data.balance; it can be a sum with + - * / and brackets, e.g. data.total / 500000 or (1 - credits.used / 70) %; \"$\" in front adds the sign, \"%\" after it shows a percent, with a bar; several, each with a label, go apart by \";\", e.g. 5h: a.used / a.cap %; $credits.left; a list's items are a.*.used, or a[status=active].used for those that match, put in sum(), max(), min() or count(); a path with \"@\" after it is a time (Unix seconds or milliseconds, or a date), shown as its date, e.g. Reset: quota.resetsAt@; an amount the reply hasn't shows \"—\" and the others still show")));
+    // Quota groups, from quotagroups.js
+    const qg = el("i");
+    qg.hidden = 1;
+    balSlot.append(qg);
+    import("./quotagroups.js").then(() => { if (qg.isConnected && draft) { if (p) balanceCheck(p, balPair); qg.replaceWith(...quotaGroupFields(p)); } }, () => {});
     ed.append(more);
   }
 
@@ -10571,7 +10555,7 @@ function drawEditor(p, presetID) {
     if (p?.takesListOff) body.listOff = !!draft.listOff;
     if (p) { body.fallback = draft.fallback; body.unlisted = draft.unlisted; body.hiddenDrawers = draft.hiddenDrawers; body.hiddenVideomakers = draft.hiddenVideomakers; body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.freeOnly = freeChosen(); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
     body.searches = !!draft.searches && searchable();
-    for (const k of ["libraryMCP", "libraryShared", "connectAgents", "mediaURL", "mediaAPI", "streamOff"]) if (draft[k] != null) body[k] = draft[k];
+    for (const k of ["libraryMCP", "libraryShared", "connectAgents", "mediaURL", "mediaAPI", "quotaGroups", "streamOff"]) if (draft[k] != null) body[k] = draft[k];
     body.pinUpstream = !!draft.pinUpstream;
     if (twoKeyHeaders()) body.authHeader = draft.authHeader || "";
     body.unredacted = !!draft.unredacted;
@@ -10582,7 +10566,7 @@ function drawEditor(p, presetID) {
     if (certTakes()) for (const k of CERT_FIELDS) body[k] = onHTTPS() ? (draft[k] || "").trim() : "";
     pinBody(body, certTakes());
     if (socketable()) body.socket = draft.socket || "";
-    if (custom) body.limitRestOff = !!draft.limitRestOff;
+    if (restOff) body.limitRestOff = !!draft.limitRestOff;
     body.noBalanceProbe = !!draft.noBalanceProbe;
     if ((p?.preset || pr?.id) === "remote-magpie") body.upstreamProviders = !!draft.upstreamProviders;
     if (p?.takesImageFiles) body.imageFilesOff = !!draft.imageFilesOff;
@@ -14432,7 +14416,7 @@ function accountQuota(data, user, capFor = () => 0, settable = null, prov) {
     fill.style.width = quotaFill(w) + "%";
     track.append(fill);
     capMark(track, w, capFor(w));
-    m.append(el("span", "aq-n", t(w.name)), ...(quotaNoShare(w) ? [] : [track]), el("b", "", quotaText(w)));
+    m.append(el("span", "aq-n", winName(w)), ...(quotaNoShare(w) ? [] : [track]), el("b", "", quotaText(w)));
     if (w.resetsAt) {
       const at = new Date(w.resetsAt);
       m.title = resetTip(at);
@@ -14455,7 +14439,7 @@ function poolLine(line, ws, q, capFor = () => 0, settable = null) {
   for (const w of ws) {
     const k = w.members ? w.pool : "\0" + pools.length;
     const p = pools.find((x) => x.k === k);
-    if (p) p.ws.push(w); else pools.push({ k, name: w.members ? w.pool : t(w.name), ws: [w] });
+    if (p) p.ws.push(w); else pools.push({ k, name: w.members ? w.pool : winName(w), ws: [w] });
   }
   if (q.asOf) line.title = asOfText(q);
   for (const p of pools) {
@@ -14473,7 +14457,7 @@ function poolLine(line, ws, q, capFor = () => 0, settable = null) {
       m.append(settable ? settable(part, w) : part);
     }
     const w = p.ws[0];
-    m.title = p.ws.map((x) => t(x.name) + " " + quotaText(x) + (x.resetsAt ? " · " + resetTip(new Date(x.resetsAt)) : "")
+    m.title = p.ws.map((x) => winName(x) + " " + quotaText(x) + (x.resetsAt ? " · " + resetTip(new Date(x.resetsAt)) : "")
       + (elapsedTip(x) && " · " + elapsedTip(x))).join("\n")
       + (w.members ? "\n\n" + poolTip(w) : w.tiers ? "\n\n" + tiersText(w) : "");
     line.append(m);
@@ -14574,7 +14558,7 @@ function capHeldOf(q, capFor) {
     const h = w.capsSome ? some : all;
     h.n++;
     if (w.used >= h.used) { h.used = w.used; h.cap = cap; }
-    const nm = w.pool && !w.family ? w.pool + " · " + t(w.name) : w.name;
+    const nm = w.pool && !w.family ? w.pool + " · " + winName(w) : w.name;
     if (w.capsSome && !some.names.includes(nm)) some.names.push(nm);
     if (!r) h.unknown = true; else h.back = Math.max(h.back, r);
   }
@@ -14647,7 +14631,7 @@ function windowCapMeter(m, p, user, w) {
   const amount = new Set(amounts).size > 1 ? 0 : amounts[0];
   if (!ids.every(Boolean) || w.ownCap && !(owns[0] % 100) && !amount && !(w.limit > 0)) return m;
   const own = new Set(owns).size > 1 ? 0 : owns[0], cap = accountCapOf(p, user);
-  const name = t(w.name);
+  const name = winName(w);
   const unit = w.limit > 0 && w.unit ? t(w.unit) : "";
   const amountText = (v) => (countFormat.format(v) + " " + unit).trim();
   const b = spanBtn(el("span", m.className + " aq-set" + (own || amount ? " own" : "")));
@@ -14822,6 +14806,9 @@ function quotaFill(w) {
   const used = Math.round(to100(w.used));
   return quotaLeft ? 100 - used : used;
 }
+// winName is a window's name as shown: a quota group's as the user named
+// it, never taken for a word to translate ("Month" is not 本月)
+function winName(w) { return w.group ? w.name : t(w.name); }
 function quotaText(w) {
   if (w.unlimited) return t("Unlimited");
   if (w.balance != null) return t("{n} left", { n: (countFormat.format(w.balance) + " " + t(w.unit || "")).trim() });
@@ -14956,7 +14943,7 @@ function poolWindows(ws) {
       out.push(...fam.filter(mine));
       fam = fam.filter((w) => !mine(w));
     }
-    for (const w of own) out.push({ ...w, name: pool + " · " + t(w.name), window: w.name, members });
+    for (const w of own) out.push({ ...w, name: pool + " · " + winName(w), window: w.name, members });
   }
   return out.concat(fam);
 }
@@ -16911,7 +16898,7 @@ function quotaLines(sub) {
     const name = w.pool ? w.pool + " · " + w.name : w.name;
     const l = h.lines.find((x) => x.name === name);
     if (!l?.points?.length || out.some((x) => x.name === l.name)) continue;
-    out.push({ name, label: w.pool ? w.pool + " · " + t(w.name) : t(w.name), window: w, points: quotaPoints(l) });
+    out.push({ name, label: w.pool ? w.pool + " · " + winName(w) : winName(w), window: w, points: quotaPoints(l) });
   }
   return out;
 }
@@ -17344,12 +17331,12 @@ function quotaSpark(q, w) {
   if (!(c.start < x1)) return null;
   const W = 200, H = 30;
   const g = sv("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", class: "pq-spark", role: "img" });
-  g.setAttribute("aria-label", t("{name}: this cycle", { name: t(w.name) }));
+  g.setAttribute("aria-label", t("{name}: this cycle", { name: winName(w) }));
   drawQuotaPlot(g, [line], c.start, x1, W, H, now, true);
   const gap = c.reset && sparkGap(line.points, c.start, c.reset, now, W, H);
   if (gap) g.prepend(gap);
   const s = el("span", "pq-spark-box");
-  s.title = t("{name}: what was left this cycle, against an even burn", { name: t(w.name) });
+  s.title = t("{name}: what was left this cycle, against an even burn", { name: winName(w) });
   const pace = quotaPace(w, now);
   if (pace) s.title += "\n" + t("Pace {n}", { n: paceNumber(pace.n) });
   s.append(g);
@@ -18071,7 +18058,7 @@ function panelQuotaCard(q, first = false) {
   // a pool's 5-hour and weekly rings, every pool's (a third pool once left
   // Claude's out: 01huadalang on Discord), else three
   const fam = familyWindows(q.windows.filter((w) => !w.unlimited && !quotaNoShare(w)));
-  const says = (f) => q.windows.filter(f).map((w) => t(w.name) + " " + quotaText(w)).join(" · ");
+  const says = (f) => q.windows.filter(f).map((w) => winName(w) + " " + quotaText(w)).join(" · ");
   const tx = says(quotaNoShare), wallets = says((w) => w.balance != null);
   if (!fam.length && (tx || q.windows.some((w) => w.unlimited))) {
     card.append(pqLine(tx || t("Unlimited"), q));
@@ -18109,7 +18096,7 @@ function panelQuotaCard(q, first = false) {
     const two = ringParts(w), rn = el("span", "pq-rn" + (two ? " pq-rn2" : ""), two ? void 0 : ringName(w));
     two?.forEach((x) => rn.append(el("span", "", x)));
     r.append(dial, rn);
-    r.title = t(w.name) + " · " + quotaText(w) + (w.resetsAt ? "\n" + resetTip(at) + (at > Date.now() ? " · " + untilText(at) : "") : "")
+    r.title = winName(w) + " · " + quotaText(w) + (w.resetsAt ? "\n" + resetTip(at) + (at > Date.now() ? " · " + untilText(at) : "") : "")
       + (elapsedTip(w) && "\n" + elapsedTip(w))
       + (w.tiers ? "\n\n" + tiersText(w) + "\n" : "")
       + (w.members ? "\n\n" + poolTip(w) + "\n" : "")
@@ -18121,7 +18108,7 @@ function panelQuotaCard(q, first = false) {
   card.append(rings);
   // each account's own counted allowance (WorkBuddy's credits), as the
   // strip above adds them up, named when the card has several (#7946)
-  for (const w of ws) if (w.limit > 0) card.append(el("span", "pq-sub pq-own", (ws.length > 1 ? t(w.name) + " " : "") + quotaText(w)));
+  for (const w of ws) if (w.limit > 0) card.append(el("span", "pq-sub pq-own", (ws.length > 1 ? winName(w) + " " : "") + quotaText(w)));
   // a wallet beside the rings (Kimi Code's booster, "Extra usage"): what
   // is left on it, not only on the Usage page (apple_test_src on X)
   if (wallets) card.append(el("span", "pq-sub", wallets));
@@ -19018,7 +19005,7 @@ function quotaWindows(sub) {
     n.title = w.historyMissing ? text : text + "\n" + t(quotaLeft ? "Show how much of each window is used" : "Show how much of each window is left");
     n.disabled = !!w.historyMissing;
     n.onclick = () => setQuotaLeft(!quotaLeft);
-    labels.append(el("span", "quota-name", t(w.name)), n);
+    labels.append(el("span", "quota-name", winName(w)), n);
     const track = el("div", "quota-track");
     const fill = el("i");
     fill.style.width = w.historyMissing ? "0%" : `${quotaFill(w)}%`;
