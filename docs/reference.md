@@ -56,7 +56,7 @@ line; agents connected to magpie lose it when it quits.
   paste.
 - **Providers with one field.** Pick a preset (Anthropic, OpenAI, Gemini,
   Amazon Bedrock and its Mantle endpoint, DeepSeek, Kimi, GLM, MiniMax, StepFun, LongCat, Qwen, Baidu Qianfan, Tencent Cloud Token Plan,
-  Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, Together,
+  Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, Synthetic, Together,
   Fireworks, Fireworks Nexus, SiliconFlow, NVIDIA NIM, ModelScope, AiHubMix, PipeLLM, 302.AI, Ollama, LM Studio…),
   paste a key, done. Custom vendors need a name and a base URL. magpie never
   reads keys from your shell environment.
@@ -2216,7 +2216,7 @@ relay's `/v1/usage`, its card shows those windows and routing weighs it by
 them as it does a subscription, resting it till the window renews once the
 relay says `api key 7天限额已用完` — or till its windows are next read short
 of full, its limit raised or its usage reset. A key bought as a plan — Kimi Code, GLM Coding Plan
-or Z.ai, MiniMax Coding Plan, OpenCode Go, Command Code, Ollama Cloud — is weighed by its
+or Z.ai, MiniMax Coding Plan, OpenCode Go, Command Code, Ollama Cloud, Synthetic — is weighed by its
 plan's windows the same way. With one key or account, the Routing page still
 shows what it has left. `stays=` is how long a conversation
 stays with the key or account that answered it: `auto` (the default, while
@@ -2959,7 +2959,10 @@ models are named `provider/model`.
   the answer is audio, so a masked value is read aloud as its
   placeholder.
 - Every reply names who answered in `X-Magpie-Provider` (the provider)
-  and `X-Magpie-Model` (`provider/model`), and so does the usage log.
+  and `X-Magpie-Model` (`provider/model`), and so does the usage log. A
+  caller with a gateway key, or from another computer, isn't told: its
+  replies carry neither, nor a vendor's names for your organization or
+  account (`Openai-Organization`, `Anthropic-Organization-Id`).
 
 Anything with a base-URL setting can use it:
 
@@ -3726,8 +3729,20 @@ download address fails, usemagpie.ai's feed points each file at
 older magpie can update too.
 
 Mac releases are signed and notarised; the Windows and Linux builds are not
-signed yet (Windows SmartScreen may ask before the first run). Every build
-keeps itself current: the app
+signed yet (Windows SmartScreen may ask before the first run).
+
+On the Mac an MCP server, agent or tool that magpie starts and that drives
+another app through Apple Events (AppleScript, JXA, appscript) asks under
+magpie's name: macOS shows "magpie wants access to control …" the first
+time, and Privacy & Security › Automation keeps the answer. The app is
+signed with the `com.apple.security.automation.apple-events` entitlement
+([`build/darwin/magpie.entitlements`](../build/darwin/magpie.entitlements))
+and says why in `NSAppleEventsUsageDescription`. Releases up to v0.1.5371 had
+neither, and macOS refused every such event with -1743 without asking. An
+answer of Don't Allow stays until it is turned on there, or until
+`tccutil reset AppleEvents com.yetone.magpie` makes macOS ask again.
+
+Every build keeps itself current: the app
 downloads a new version in the background and installs it when you restart
 (*Restart to Update* in the menu) or quit; `magpie update` does the same from
 a terminal. A restart first asks for a release newer than the one

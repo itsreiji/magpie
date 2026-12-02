@@ -234,6 +234,8 @@ var others = []*Agent{
 	// Sessions lists those as Raft's (internal/sessions/raft.go), while
 	// their requests say "pi (…)" and are Pi's
 	{ID: "raft", Name: "Raft", Icon: "generic"},
+	// The Amp usage plugin reports its calls under this client ID (#6158)
+	{ID: "amp", Name: "Amp", Icon: "amp-color"},
 	// CatPaw (Meituan's CatPaw IDE) runs its agent on its own models;
 	// Sessions lists its conversations (internal/sessions/catpaw.go). Its
 	// icon is the app's own, CatPawAI.icns of catpawai.dmg, cut to its tile
@@ -264,6 +266,11 @@ var others = []*Agent{
 	// made as memdistill.Agent, by its token and never a User-Agent, and
 	// drawn with the brain the Library's Memory tab has (the owner, 11-12)
 	{ID: "memory", Name: "Memory", Icon: "memory"},
+	// Hindsight (vectorize-io/hindsight) is an OpenAI-compatible memory
+	// backend called by its own app and agent. It isn't an agent magpie
+	// configures, but its requests are a first-class Usage and Routing client
+	// drawn with Hindsight's own mark (#6177)
+	{ID: "hindsight", Name: "Hindsight", Icon: "hindsight", Aliases: []string{"hindsight-agent"}, UA: []string{"hindsight"}},
 }
 
 // Clients is everyone whose requests the gateway knows by name: every
