@@ -9006,7 +9006,7 @@ To use Search APIs only, turn provider search off: every model then uses only th
 
 ## Search APIs
 
-The Search APIs you can add are Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Doubao Search (Volcengine), Yuanbao Search (Tencent Cloud), TinyFish and SearXNG, and the ones a plugin gives. They are asked in the list's order: drag them to reorder, or switch one off (kept with its key, and never asked). The CLI does the same:
+The Search APIs you can add are Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Doubao Search (Volcengine), Yuanbao Search (Tencent Cloud), TinyFish, Jina and SearXNG, and the ones a plugin gives. They are asked in the list's order: drag them to reorder, or switch one off (kept with its key, and never asked). The CLI does the same:
 
 ```
 magpie search add tavily 
@@ -9832,8 +9832,8 @@ Vercel's `/v1/models` says each row's type, and magpie sorts by it:
 
 - Chat models show in agents' model pickers, their window from Vercel's `context_window`.
 - Image and video models serve magpie's image and video generation; embedding and reranking models go on `/v1/embeddings` and `/v1/rerank`; speech and transcription models on `/v1/audio`.
-- Evaluation models (`typesafe-ai/jev`, say) and realtime voices answer no chat and are left out.
-- A `-batch` id is for Vercel's batch API alone, which synchronous requests don't accept, and is left out too.
+- Evaluation models such as `typesafe-ai/jev` and `nace-ai/drex-max-v1.2` appear in decision model and routing classifier pickers. Call `/v1/decisions` with `vercel/typesafe-ai/jev` or `vercel/nace-ai/drex-max-v1.2` using the same provider key.
+- Realtime voices and `-batch` ids are left out of synchronous model lists.
 
 ## Notes
 
@@ -10952,9 +10952,9 @@ Everything magpie writes is under `/config`, so a restart, or a new container on
 
 | Path | Holds |
 | --- | --- |
-| `/config/magpie` | magpie’s own files: `settings.json`, providers, gateway keys, routing groups |
+| `/config/magpie` | magpie’s own files: `settings.json`, providers, gateway keys, routing groups, and Bun, which plugins run on (`runtimes/bun`, downloaded the first time one is used) |
 | `/config/home` | the container’s `HOME`: sign-ins kept where their agent keeps them (`~/.codex`, `~/.claude`…) |
-| `/config/cache` | the model catalog, Bun, which plugins run on (downloaded the first time one is used), and the Claude Code `magpie claude-code install` downloaded |
+| `/config/cache` | the model catalog and the Claude Code `magpie claude-code install` downloaded |
 | `/config/data`, `/config/state` | the rest of what magpie keeps |
 
 A volume made by an older image keeps working: magpie adds the folders it lacks when it starts. Only sign-ins made with that older image, which lived outside the volume, have to be made again.
@@ -11527,6 +11527,8 @@ When the provider’s `api` is the API of a vendor magpie has a preset for (`htt
 ### An upstream that searches the web
 
 When your plugin sits in front of Anthropic’s or OpenAI’s own API, which runs the hosted web search tool itself, set `searches: true` on the provider in the `config` hook. A client’s web search (Claude Code’s WebSearch, Codex’s `web_search`) then reaches your `fetch` as it was sent, on the provider’s Anthropic or Responses models, rather than going through magpie’s own search. Its Chat models are unaffected. magpie doesn’t search with it for other models by itself, but it can be named as the searcher in Settings.
+
+When only some of your provider’s models run the web search tool, mark those models instead: `searchTool: true` on the model, in the `config` hook or on the `models` hook’s list. A client’s web search to a marked model reaches your `fetch` as it was sent on the model’s Anthropic or Responses API (its `npm` or `also`); the other models, and chat completions, keep magpie’s search. magpie can also search with a marked model for other models.
 
 ### A decision API (System One)
 

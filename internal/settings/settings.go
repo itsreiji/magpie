@@ -604,7 +604,9 @@ type Settings struct {
 	// (--system-prompt-file), in place of Claude Code's (about 1.1K tokens
 	// a request on Sonnet 5.5), and not in its first message. Still the
 	// real Claude Code, its billing line and identity line kept; off, as by
-	// default, the run is the shape every Claude Code run has.
+	// default, the run is the shape every Claude Code run has. A client
+	// Claude Code's run is lean either way when its instructions are laid
+	// out as Claude Code's own prompt (gateway's sendsClaudeCodePrompt).
 	ClaudeLeanPrompt bool `json:"claudeLeanPrompt,omitempty"`
 	// ClaudeNoExtraUsage keeps magpie from sending a Claude subscription
 	// account a request once a plan window that stops it is used up,
@@ -1258,6 +1260,16 @@ type Settings struct {
 	// every row is named, all show. Only what is shown, there, in the tray
 	// panel, the menu bar and the TUI's Usage page.
 	UsageWindowsHidden []string `json:"usageWindowsHidden,omitempty"`
+	// UsageBound shows one provider's allowance cards inside another's on
+	// the Usage page's Overview (FrankYa25198244 on X: a relay's own quota
+	// source on the card of the provider it pays for), keyed by the
+	// provider id whose cards are moved to the provider id of the card that
+	// takes them. Only what the Overview shows: routing, key holds, alerts
+	// and the quota history keep each provider apart, the tray panel, menu
+	// bar and TUI draw them apart, and a pair taken out shows the cards on
+	// their own again. A provider bound to itself or to one that is bound
+	// on is shown on its own.
+	UsageBound map[string]string `json:"usageBound,omitempty"`
 	// ClientAgents counts a client magpie doesn't know as one of the agents
 	// it does, on the Usage and Sessions pages (#1958, NorethSea): a bridge
 	// that starts Codex's app-server under a name of its own
@@ -1466,6 +1478,13 @@ type Settings struct {
 	// (weir2009 on X). Absent is OpenRouter's own choice
 	// (provider.SetModelUpstream).
 	ModelUpstreams map[string]string `json:"modelUpstreams,omitempty"`
+	// ModelProxies is the way out the user picked for one model, by
+	// "<provider id>/<model id>": "direct", "global" (the proxy above), a
+	// saved proxy ("@id") or an address, over the provider's own for that
+	// model's requests alone (rigentei on X: a vendor serving some models
+	// only in some regions). Absent is the provider's
+	// (provider.SetModelProxy).
+	ModelProxies map[string]string `json:"modelProxies,omitempty"`
 	// The main window's size as it last settled, width and height, so it
 	// opens at it again after a restart: the size it is restored to, kept as
 	// it was while it is maximised, and a side fitted to a smaller screen
@@ -3266,6 +3285,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.UsageCardsHidden = ids(s.UsageCardsHidden)
 	s.UsageWindowsHidden = ids(s.UsageWindowsHidden)
 	s.ClientAgents = clientAgents(s.ClientAgents)
+	s.UsageBound = usageBound(s.UsageBound)
 	s.UsageCleared = usageCleared(s.UsageCleared)
 	s.TrayUsages = ids(s.TrayUsages)
 	s.TrayWindows = trayWindows(s.TrayWindows)
@@ -3538,6 +3558,22 @@ func clientAgents(m map[string]string) map[string]string {
 	for k, v := range m {
 		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
 		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// usageBound is UsageBound as kept: each id trimmed, a pair with an empty
+// side or bound to itself left out.
+func usageBound(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if k != "" && v != "" && k != v {
 			out[k] = v
 		}
 	}

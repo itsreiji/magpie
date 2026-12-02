@@ -112,6 +112,10 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 		s.nativeArk(w, r, p, call, fail)
 		return
 	}
+	if found.ServesNone() {
+		fail(http.StatusForbidden, fmt.Sprintf("%s is set to Select none, so it serves no chat model through the native route: use its Ark media paths where it has them, or /v1/images/generations and /v1/videos, which its media key may still serve", found.Name))
+		return
+	}
 	s.nativeAny(w, r, p, call, fail)
 }
 
@@ -160,7 +164,9 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	w, done := restoring(w)
 	defer done()
-	ctx := s.metered(p.Via(r.Context()), p, "")
+	// the model the body names, for its own proxy (Via) and the headers
+	// the user gave it (Sign)
+	ctx := s.metered(p.Via(provider.WithModel(r.Context(), p.ID, call.Model)), p, "")
 	at := arkRoot(p) + "/" + path
 	if q := r.URL.RawQuery; q != "" {
 		at += "?" + q
@@ -177,8 +183,6 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 		req.Header.Set("Accept", a)
 	}
 	stampUA(ctx, p, req.Header)
-	// the headers the user gave the model the body names
-	ctx = provider.WithModel(ctx, p.ID, call.Model)
 	if err := p.Sign(ctx, req, provider.Chat, body); err != nil {
 		fail(http.StatusBadGateway, err.Error())
 		return
@@ -432,7 +436,9 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 		w, done = restoring(w)
 		defer done()
 	}
-	ctx := s.metered(p.Via(r.Context()), p, "")
+	// the model the body names, for its own proxy (Via) and the headers
+	// the user gave it (Sign)
+	ctx := s.metered(p.Via(provider.WithModel(r.Context(), p.ID, call.Model)), p, "")
 	req, err := http.NewRequestWithContext(ctx, r.Method, at.String(), bytes.NewReader(body))
 	if err != nil {
 		fail(http.StatusBadGateway, err.Error())
@@ -444,8 +450,6 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 		}
 	}
 	stampUA(ctx, p, req.Header)
-	// the headers the user gave the model the body names
-	ctx = provider.WithModel(ctx, p.ID, call.Model)
 	if err := p.Sign(ctx, req, proto, body); err != nil {
 		fail(http.StatusBadGateway, err.Error())
 		return

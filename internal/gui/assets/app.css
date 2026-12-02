@@ -220,7 +220,7 @@ code { font: var(--code-style, normal) var(--code-weight, 400) 11.5px var(--code
    they read a size bigger than a line logo beside them, so they are drawn at
    the size Alma's and Cindy's tiles have of their own. icon-tile.test.cjs
    measures every file in icons/ and keeps this list whole. */
-.ic:is([data-icon="aihubmix-color"], [data-icon="atomcode"], [data-icon="avibe"], [data-icon="catpaw"], [data-icon="cherryin-color"], [data-icon="codebuddy-color"], [data-icon="codex-color"], [data-icon="crush"], [data-icon="geminicli-color"], [data-icon="hanako"], [data-icon="hunyuan-color"], [data-icon="kilo"], [data-icon="kimi-code-desktop"], [data-icon="kiro-color"], [data-icon="lody"], [data-icon="mistermorph-color"], [data-icon="mlx-serve"], [data-icon="monica-color"], [data-icon="nanobot-color"], [data-icon="openbot"], [data-icon="penguin-color"], [data-icon="phala-color"], [data-icon="pipellm-color"], [data-icon="qoder"], [data-icon="snow"], [data-icon="targon-color"], [data-icon="typesafe"], [data-icon="workbuddy-color"], [data-icon="yuanbao-color"], [data-icon="zcode"], [data-icon="zoo-code"]) > * { width: 82%; height: 82%; }
+.ic:is([data-icon="aihubmix-color"], [data-icon="atomcode"], [data-icon="avibe"], [data-icon="catpaw"], [data-icon="cherryin-color"], [data-icon="codebuddy-color"], [data-icon="codex-color"], [data-icon="crush"], [data-icon="geminicli-color"], [data-icon="hanako"], [data-icon="hunyuan-color"], [data-icon="kilo"], [data-icon="kimi-code-desktop"], [data-icon="kiro-color"], [data-icon="lody"], [data-icon="mistermorph-color"], [data-icon="mlx-serve"], [data-icon="monica-color"], [data-icon="nanobot-color"], [data-icon="openbot"], [data-icon="penguin-color"], [data-icon="phala-color"], [data-icon="pipellm-color"], [data-icon="proval-color"], [data-icon="qoder"], [data-icon="snow"], [data-icon="targon-color"], [data-icon="typesafe"], [data-icon="workbuddy-color"], [data-icon="yuanbao-color"], [data-icon="zcode"], [data-icon="zoo-code"]) > * { width: 82%; height: 82%; }
 .ic.generic { color: var(--muted); }
 /* maskSpan's shelf: a hidden user of every mask picture loaded, so a logo drawn again paints at once (#1847) */
 .mask-shelf { position: fixed; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
@@ -765,17 +765,16 @@ body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #v
 :where(body:not(.mac)) ::-webkit-scrollbar-thumb { background: var(--faint); border: 3px solid transparent; border-radius: 10px; background-clip: padding-box; }
 :where(body:not(.mac)) ::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
 :where(body:not(.mac)) ::-webkit-scrollbar-button, :where(body:not(.mac)) ::-webkit-scrollbar-corner { display: none; background: transparent; }
-/* a page, a dialog and a framed editor that run longer than the window
-   show where the reader is in them with a thin thumb, on the Mac too
-   (PAMI on Discord: no page had a scrollbar) — the WebView draws the
-   Mac's overlay one only while a trackpad scrolls, and a mouse never;
-   the heatmap's weeks that scroll sideways in their card too, and a menu
-   or picker longer than its box, where a mouse got the system's thick dark
-   bar instead (the owner, Settings' Search API menu) */
-body.mac :is(.view, .modal .dialog, .modal .editor.framed > .ebody, .heat-scroll, .pop, .pop ul)::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; } /* across as thin as at the side (#1623) */
-body.mac :is(.view, .modal .dialog, .modal .editor.framed > .ebody, .heat-scroll, .pop, .pop ul)::-webkit-scrollbar-thumb { background: var(--faint); border: 2px solid transparent; border-radius: 8px; background-clip: padding-box; }
-body.mac :is(.view, .modal .dialog, .modal .editor.framed > .ebody, .heat-scroll, .pop, .pop ul)::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
-body.mac :is(.view, .modal .dialog, .modal .editor.framed > .ebody, .heat-scroll, .pop, .pop ul)::-webkit-scrollbar-corner { background: transparent; }
+/* on the Mac too, everything that scrolls shows the same thin thumb: the
+   WebView draws the Mac's overlay bar only while a trackpad scrolls, and
+   with a mouse it drew the system's thick grey one, or none (PAMI on
+   Discord: no page had a scrollbar; the owner: Settings' Search API menu,
+   and Agents' install commands). 8px across, as thin as at the side
+   (#1623). :where keeps it under a box's own rule that hides its bar */
+:where(body.mac) ::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+:where(body.mac) ::-webkit-scrollbar-thumb { background: var(--faint); border: 2px solid transparent; border-radius: 8px; background-clip: padding-box; }
+:where(body.mac) ::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+:where(body.mac) ::-webkit-scrollbar-button, :where(body.mac) ::-webkit-scrollbar-corner { display: none; background: transparent; }
 /* WebKit lays a framed editor's grid out at the full width and then lets
    the 8px bar take its right edge, so a body that scrolled ran 8px wide
    and scrolled sideways; the bar's room is always kept, out of the right
@@ -965,7 +964,7 @@ body.window .row.agent .who .ag-cli { flex: 0 1 auto; overflow: hidden; }
 .ag-install-head[aria-expanded="true"] .chev { transform: rotate(180deg); }
 .ag-install-head:focus-visible { outline: 1.5px solid var(--fg-2); outline-offset: 1px; border-radius: 4px; }
 .ag-install-note { margin: 4px 2px 8px; font-size: 12px; line-height: 1.5; color: var(--muted); }
-.ag-install-row { display: flex; align-items: flex-start; gap: 12px; padding: 9px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; }
+.ag-install-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; }
 .ag-install-who { display: flex; align-items: center; gap: 8px; flex: 0 0 150px; min-width: 0; padding-top: 2px; }
 .ag-install-who .ic { width: 18px; height: 18px; flex: none; }
 .ag-install-name { display: flex; flex-direction: column; min-width: 0; }
@@ -1202,6 +1201,13 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .subscription-acct { min-width: 0; padding: 6px 9px 7px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--card-2); }
 .subscription-acct + .subscription-acct { margin-top: 5px; }
 .subscription-acct > :last-child { margin-bottom: 0; }
+/* a provider bound into another's card (boundCards): a box of its own
+   under the card's figures, named in its head, the card's calls after */
+.subscription-bound { margin-top: 9px; }
+.subscription-bound > .subscription-account { align-items: center; }
+.subscription-bound > .subscription-account .ic { width: 14px; height: 14px; }
+.subscription-bound > .subscription-account b { color: var(--fg); font-weight: 600; }
+.subscription-bound + .quota-spend { margin-top: 9px; }
 .subscription-account .user { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* an account the user named (#1515): the name, then the account and the
    key plan it stands in for, muted, giving their room up first */
@@ -1890,8 +1896,9 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* the table scrolls sideways in its own box, never the page */
 .led-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .led-wrap.none { overflow: visible; }
-.led-wrap.led-pending > * { opacity: .55; transition: opacity .15s; }
-@media (prefers-reduced-motion: reduce) { .led-wrap.led-pending > * { transition: none; } }
+.led-wrap > *, .led-dash > *, .led-vias, .led-sum, .usage-cost { transition: opacity .15s cubic-bezier(.23, 1, .32, 1); }
+:is(.led-wrap, .led-dash).led-pending > *, :is(.led-vias, .led-sum, .usage-cost).led-pending { opacity: .55; }
+@media (prefers-reduced-motion: reduce) { .led-wrap > *, .led-dash > *, .led-vias, .led-sum, .usage-cost { transition: none; } }
 /* its own scrollbar is at the table's foot, fifty rows down and out of
    sight (#799): this one stands in for it, held at the bottom of the window
    while the table is in it, and drawn always, the Mac's overlay one too */
@@ -3380,6 +3387,10 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 :where(html[data-fonts]) .acc .plan.mono { font-style: var(--code-style, inherit); font-weight: var(--code-weight, inherit); font-stretch: var(--code-stretch, 100%); }
 .acc.adding { display: grid; gap: 8px; padding: 10px 10px 8px 11px; background: var(--card-2); }
 .acc.adding .kf { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 6px; }
+/* Show/Hide sits in the key's field, so the field keeps its width */
+.acc.adding .kw { position: relative; min-width: 0; }
+.acc.adding .kw input { padding-inline-end: 96px; }
+.acc.adding .kw button { position: absolute; inset-inline-end: 3px; top: 50%; transform: translateY(-50%); }
 .acc.adding .kb { display: flex; align-items: center; gap: 4px; }
 .acc.adding .kb .grow { flex: 1; }
 .acc + .acc.adding { border-top: 1px solid var(--line-2); }
@@ -3397,8 +3408,13 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .accts .acc.resting { flex-wrap: wrap; row-gap: 3px; }
 .acc .key-rest-line { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 25px; }
 .acc .key-rest-line .key-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.acc .key-rest-line .key-spend-next { color: var(--muted); background: var(--pill-hover); }
 .acc .key-rest-line .key-unrest { flex: none; white-space: nowrap; }
-.acc .key-rest-line .key-rest-said { flex: 1 1 0; min-width: 0; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the vendor's words are read whole (Zhenbao TONG: agy's "Individual
+   quota reached …" cut at "rea…", its reset with it): they wrap beside
+   the rest, or under it when the row is narrow */
+.acc .key-rest-line.said { flex-wrap: wrap; align-items: baseline; row-gap: 2px; }
+.acc .key-rest-line .key-rest-said { flex: 1 1 16em; min-width: 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .acc .proto { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 5px 0 7px; font: inherit; font-size: 11px; color: var(--muted); border: 0; border-radius: 5px; background: var(--pill); white-space: nowrap; cursor: default; transition: opacity .15s, background .12s, color .12s; }
 .acc .proto svg { opacity: .7; transition: transform .15s var(--ease); }
 .acc .proto.open svg { transform: rotate(180deg); }
@@ -3443,13 +3459,18 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc :is(.aspend, .abal).at-cap { color: var(--accent); background: var(--accent-soft); font-weight: 500; }
 .acc :is(.aspend, .abal):hover, .acc :is(.aspend, .abal).open { color: var(--fg); background: var(--pill-hover); }
 .acc :is(.aspend-in, .abal-in) { width: 72px; }
-.acc .abal-cur { flex: none; display: inline-flex; align-items: center; gap: 1px; height: 24px; margin-left: -5px; padding: 0 3px 0 7px; font: inherit; font-size: 11px; color: var(--muted); border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
-.acc .abal-cur:hover, .acc .abal-cur.open { color: var(--fg); background: var(--pill-hover); }
+.acc :is(.abal-cur, .aspend-cur) { flex: none; display: inline-flex; align-items: center; gap: 1px; height: 24px; margin-left: -5px; padding: 0 3px 0 7px; font: inherit; font-size: 11px; color: var(--muted); border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
+.acc :is(.abal-cur, .aspend-cur):hover, .acc :is(.abal-cur, .aspend-cur).open { color: var(--fg); background: var(--pill-hover); }
 .acc .abal .abal-exp { margin-left: .3em; }
 .acc .abal .abal-exp.soon { color: var(--amber); }
 .sess-menu .pm-note.soon { color: var(--amber); }
 /* a grant's amount and last day, added together */
 .pop.abal-form { width: 248px; padding: 0 12px 12px; }
+.pop.spend-reset-form { width: 300px; }
+.spend-reset-form .spend-reset-note { margin: 2px 0 8px 82px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+.spend-reset-form .spend-reset-zone { min-width: 150px; }
+.spend-reset-form .aspend-cur { flex: none; display: inline-flex; align-items: center; gap: 1px; margin-left: 4px; padding: 0 3px 0 5px; color: var(--muted); border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
+.spend-reset-form .aspend-cur:hover, .spend-reset-form .aspend-cur.open { color: var(--fg); background: var(--pill-hover); }
 .abal-form .abal-f-h { padding: 10px 0 8px; font-size: 12px; font-weight: 600; }
 .abal-form .abal-f { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .abal-form .abal-f-l { flex: none; width: 72px; font-size: 12px; color: var(--muted); }
@@ -4284,6 +4305,9 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
   transition: border-color .12s, box-shadow .12s;
 }
 .editor input:focus, .editor .headers textarea.json:focus, .editor .extra-body textarea.json:focus, .acc input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); outline: none; }
+/* a spend cap typed in place keeps its narrow field, so the currency button
+   beside it stays on the row (the generic input rule above stretches it) */
+.acc input.aspend-in { width: 72px; }
 .editor input::placeholder, .acc input::placeholder { color: var(--faint); }
 .editor .pair { display: flex; gap: 8px; align-items: center; }
 .editor .pair input:first-child { flex: 1; }
@@ -5324,6 +5348,7 @@ body.panel .modal { padding: 16px 12px; }
   body.web .segs { border-radius: 8px; }
   body.web .segs .thumb { border-radius: 6px; }
   body.web .segs .opt { height: 28px; padding: 0 11px; font-size: 13px; }
+  body.web .editor .prov-prefs .segs .opt { min-height: 28px; }
   body.web .segs .opt::after { content: ""; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
   body.web :is(.segs.regions, .connect .segs, .pm-bar .segs, .led-bar .segs, .ctx-contents-head .segs, .editor.importapps .approw .segs) { overflow-y: hidden; }
   body.web .text { padding: 8px 10px; }
@@ -5666,6 +5691,9 @@ body.panel .modal { padding: 16px 12px; }
 .usage-refresh { display: inline-flex; align-items: center; gap: 2px; margin-right: 10px; }
 .usage-refresh .icon { width: 24px; height: 24px; }
 .usage-refresh .icon.busy svg > *, .usage-refresh .icon.reading svg > * { transform-box: view-box; transform-origin: 50% 50%; animation: spin .8s linear infinite; }
+/* still, the read shows as a fade instead of a turn */
+@media (prefers-reduced-motion: reduce) { .usage-refresh .icon:is(.busy, .reading) svg > * { animation: reading-fade .8s linear infinite alternate; } }
+@keyframes reading-fade { to { opacity: .35; } }
 .usage-refresh .sess-pick { height: 24px; }
 .led-rank .rk .rk-b { overflow-wrap: anywhere; }
 
@@ -6164,6 +6192,18 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 .editor .prov-prefs .warm-at { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 /* an account's own time goes under its picks, not above them: a pick pressed stays where it was */
 .editor .prov-prefs .warm-at:not(.times) { flex-wrap: wrap-reverse; }
+/* the days a reset used by itself may have left wrap the same way, at the
+   column's end: on one line the pair ran past its column and over its
+   name at 420 wide */
+.editor .prov-prefs .reset-days { flex-wrap: wrap; justify-content: flex-end; }
+/* and an account's two times: narrow, its Off/On goes under its words, at
+   the row's end; kept beside them, the words ran under the switch at 420
+   wide (en) or went down to a letter a line (ja) */
+.editor .prov-prefs .ar-own-case { flex-wrap: wrap; row-gap: 4px; }
+/* and an option too wide for the column by itself ("Weekly and 5-hour",
+   Warm up on reset's last, at 420 wide) wraps its words: kept on one line,
+   the switch ran past its column and over its name */
+.editor .prov-prefs .segs .opt { white-space: normal; height: auto; min-height: 22px; }
 /* the editor's Claude Code runs as row switches it; magpie web as a
    gateway has that row's switch off, so this one shows there */
 /* Settings' search finds them; not searching, the links stay out */

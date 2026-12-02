@@ -1473,9 +1473,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// dropped one, an item taken out) is its Before
 			var asking, asked, wrote atomic.Int64
 			traced := httptrace.WithClientTrace(attempt, nt.hooks(&asking, &asked, &wrote))
-			ctx := provider.ViaSignedIn(traced, "codex")
+			// through the model's own proxy, when the user gave it one
+			ctx := provider.ViaSignedInFor(traced, "codex", modelOf(body))
 			if on != nil {
-				ctx = on.Via(traced)
+				ctx = on.Via(provider.WithModel(traced, on.ID, modelOf(body)))
 			}
 			req, err := http.NewRequestWithContext(ctx, r.Method, u, bytes.NewReader(body))
 			if err != nil {
@@ -1504,6 +1505,12 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				for _, v := range accept {
 					req.Header.Add("Accept", v)
 				}
+			}
+			if rest == "/responses" && base == provider.CodexBase {
+				// the model and tier the turn goes at, which magpie may
+				// have changed from Codex's (codexTiered,
+				// codexTierTakenOut), as Codex says them
+				provider.CodexRoutingHint(req.Header, body)
 			}
 			// left to the transport, the reply comes back plain for the usage in it
 			req.Header.Del("Accept-Encoding")

@@ -209,6 +209,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // $FAKE_SEARCHES: the provider's upstream searches by itself (#2027),
     // as a plugin in front of Claude's API says
     if (process.env.FAKE_SEARCHES) cfg.provider[ID].searches = true
+    // $FAKE_SEARCH_TOOL: the models (by id, comma-separated) whose upstream
+    // runs the web search tool, the rest not, as Command Code's plan marks
+    // its searching models (#1836)
+    for (const id of (process.env.FAKE_SEARCH_TOOL || "").split(",").filter(Boolean)) {
+      if (cfg.provider[ID].models[id]) cfg.provider[ID].models[id].searchTool = true
+    }
     // $FAKE_DEFERRED: the provider's upstream takes Claude Code's deferred
     // tools in place, as Anthropic's API does (#7350)
     if (process.env.FAKE_DEFERRED) cfg.provider[ID].deferredTools = true
@@ -340,14 +346,19 @@ export const FakePlugin = async ({ client, magpie }) => ({
     },
     // magpie's: the account's allowance; "full@fake" has used its five
     // hours, which count only fake-claude
-    usage: async (getAuth) => {
+    usage: async (getAuth, _info, options) => {
       const a = await getAuth()
-      // $FAKE_USAGE: the plan is what the vendor's page there says
+      // $FAKE_USAGE: the plan is what the vendor's page there says; a read
+      // asked as printOnly (agy-cli's agy -p /usage alone) says so there
       if (process.env.FAKE_USAGE) {
-        const r = await fetch(process.env.FAKE_USAGE)
+        const u = new URL(process.env.FAKE_USAGE)
+        if (options?.printOnly === true) u.searchParams.set("printOnly", a.accountId ?? "")
+        const r = await fetch(u)
         // a 401 there: the vendor refused the sign-in
         if (r.status === 401) return { error: "the FakeCo sign-in has expired — sign in again" }
-        return { plan: await r.text() }
+        // a JSON body is the whole reading, windows and all
+        const said = await r.text()
+        return said.startsWith("{") ? JSON.parse(said) : { plan: said }
       }
       if (a.type !== "oauth") return { error: "an API key has no plan" }
       if (a.refresh === "r-gone") return { error: `${a.accountId}: the FakeCo sign-in has expired — sign in again` }

@@ -105,6 +105,9 @@ type modelJSON struct {
 	// Upstream is the provider at OpenRouter the user sends the model to
 	// (provider.SetModelUpstream), "" for OpenRouter's own choice
 	Upstream string `json:"upstream,omitempty"`
+	// Proxy is the model's own way out (provider.SetModelProxy), "" for
+	// the provider's
+	Proxy string `json:"proxy,omitempty"`
 	// Listed is the reasoning levels the vendor's list gives a model the
 	// user said takes others (Override, provider.ModelEffortOverrides,
 	// #8107), which Efforts are then. FastOffered is the user's word that
@@ -727,6 +730,9 @@ type accountJSON struct {
 	// (provider.UsageWithheld), so each row says why, not "No allowance
 	// reported" (KorwinTeo on X)
 	NoUsage bool `json:"noUsage,omitempty"`
+	// AskedUsage: read only when the user refreshes it, the account agy
+	// is on alone (provider.UsageReadWhenAsked): its row has the refresh
+	AskedUsage bool `json:"askedUsage,omitempty"`
 	// agy-cli's: the account agy and the Antigravity app are really
 	// signed in to, which its row is marked by (provider.MarkAgyOn, #1762)
 	provider.AgySignIn
@@ -1339,7 +1345,8 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		if pp, ok := provider.PluginOf(p.ID); ok && p.IsPlugin() {
 			// a plugin's sign-in: the page follows it by the provider's id
 			out.Account.Agent, out.Account.Builtin = p.ID, pp.ID
-			out.Account.NoUsage = provider.UsageWithheld(pp.ID)
+			out.Account.AskedUsage = provider.UsageReadWhenAsked(p.ID)
+			out.Account.NoUsage = provider.UsageWithheld(pp.ID) && !out.Account.AskedUsage
 			out.Account.Logins = provider.Logins(p.ID)
 			if pp.ID == provider.AgyCLIID {
 				out.Account.AgySignIn = markAgyOn(out.Account.Logins)
@@ -1472,6 +1479,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		}
 		j.System = held.ModelSystemPrompts[ref]
 		j.Upstream = held.ModelUpstreams[ref]
+		j.Proxy = held.ModelProxies[ref]
 		if j.CanFast = provider.CanFast(p, m.ID); j.CanFast {
 			j.Tier = held.ModelTiers[ref]
 			j.CanUltra = provider.UltraOn(p, m.ID, ultraModels())
@@ -1919,7 +1927,9 @@ func providersState() providersJSON {
 	s.CodexApp = provider.CodexAppStale()
 	s.CodexProjects = provider.CodexAppProjectsShort()
 	s.Plugins = pluginSubs()
-	s.Fetching = provider.FetchingNew()
+	// and a plugin's, listed again after a sign-in (#8562): it may wait
+	// its turn longer than FetchNewBehind waits for it
+	s.Fetching = provider.FetchingNew() || provider.PluginListsComing()
 	return s
 }
 
@@ -2432,8 +2442,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// weight routing, 1 to provider.MaxKeyWeight (0 or 1: none)
 			Weight int `json:"weight"`
 			// Spend, for keyspendcap: the spend cap set on the key Account
-			// (its id), in USD a day, a month or in all; none, or an
-			// amount of 0, takes it off
+			// (its id), in USD a day, a month or in all (or in CNY, its USD
+			// worked out when it is saved); none, or an amount of 0, takes
+			// it off
 			Spend *provider.SpendCap `json:"spend"`
 			// Balance, for keyownbalance: the balance typed for the key
 			// Account (its id), counted from now, in USD or, with Currency
@@ -3404,8 +3415,8 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "keyspendcap":
 			var c *provider.SpendCap
-			if req.Spend != nil && req.Spend.USD > 0 {
-				c = &provider.SpendCap{USD: req.Spend.USD, Period: req.Spend.Period}
+			if req.Spend != nil && (req.Spend.USD > 0 || req.Spend.CNY != nil) {
+				c = &provider.SpendCap{USD: req.Spend.USD, CNY: req.Spend.CNY, Period: req.Spend.Period, Monthly: req.Spend.Monthly}
 			}
 			if err := provider.SetKeySpendCap(in.ID, req.Account, c); err != nil {
 				fail(rw, err)

@@ -604,6 +604,9 @@ type Server struct {
 	// unfit remembers the endpoints each provider's models were turned away
 	// from, so every later turn goes straight to one that takes them.
 	unfit map[string]bool
+	// effortsTaken is the reasoning levels each provider's model was said
+	// to take by a refusal of another (effort_clamp.go)
+	effortsTaken map[string][]string
 	// voidRooms is the reply limit each provider's model is asked for
 	// when a request names none, once its API's own default cut a reply
 	// that said nothing (voidRoom)
@@ -2270,7 +2273,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 				// read the same there, Kimi-K3.1-Pro of WorkBuddy and of
 				// Qoder CN (LeiWang_2000 on X), where the route magpie
 				// writes for it names them as its list does (dshKindConfig)
-				if agent == "dsh" {
+				if isDshAgent(agent) {
 					m["name"] = labels[i]
 				}
 				// for Cindy: the same name as its display_name, which its
@@ -4264,10 +4267,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			reviewReq, _ = parse(from, body)
 		}
 		if reviewReq != nil {
-			reviewer, reviewKey = g.Review, ruleKey(g, r.Header, reviewReq)
-			reviewTurnN, _, _ = turnBegun(reviewReq)
-			if redone(reviewKey, reviewTurnN, time.Now()) {
-				cands = reviewerFirst(cands, 0, reviewer)
+			key := ruleKey(g, r.Header, reviewReq)
+			turn, _, at := turnBegun(reviewReq)
+			now := time.Now()
+			if redone(key, turn, now) {
+				cands = reviewerFirst(cands, 0, g.Review)
+			}
+			// only a turn of work is reviewed, and a turn once: an
+			// answer to a question streams as it comes
+			if turnResults(reviewReq, at) >= reviewLeast && !reviewedIn(key, turn, now) {
+				reviewer, reviewKey, reviewTurnN = g.Review, key, turn
 			}
 		}
 	}
@@ -4393,6 +4402,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		var nearUsed, nearAhead float64
 		var near bool
+		if nearPlanned != nil {
+			nearPlanned()
+		}
 		if _, _, watched := capWatched(c); watched {
 			// a turn found not near its cap is out on the account from
 			// its check, not from its lane, and the check and that count
@@ -4418,96 +4430,110 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				nearChecked(near)
 			}
 		}
-		if near && aff.Why != "strict" && (len(cands) > 1 || userCapped(c)) && capHeld(c.p, c.p, c.model, time.Now()) == nil {
+		// an account at its cap as its try begins was let in past it on
+		// purpose when a reset was spent for it (letPast), and goes. Any
+		// other was planned under its cap and came to it since, as the
+		// turns of other sessions came back and were read: it is held
+		// now, not sent as though let in, counted out nowhere (#6958: two
+		// sessions' turns planned at 88.5% of a 90% cap, checked once a
+		// reading said 90%, both went, to 93%)
+		var atCap *capHold
+		gate := near && aff.Why != "strict" && (len(cands) > 1 || userCapped(c))
+		if gate {
+			atCap = capHeld(c.p, c.p, c.model, time.Now())
+		}
+		if gate && (atCap == nil || !c.letPast) {
 			// within nearCapPoints of its usage cap, the account takes one
 			// turn at a time (dyzdyz010 on Discord): busy, the turn goes to
 			// the next one first, this one kept behind them, else waits for
 			// the turn before it and is held by what that one left. A
 			// conversation kept strictly on it goes on past its cap, as
-			// strictKeep keeps it, and an account already held when its try
-			// begins was let in past its cap on purpose (a reset spent for
-			// it, its credits), so is not held again here.
-			//
-			// The slot of its gateway key's is taken first, as every try
-			// takes it before its lane: a turn kept on this account after
-			// a passing failure holds the key's slot, and one that took
-			// the account's turn it gave back, then waited for the key's,
-			// left each waiting for the other's till the agents hung up
-			// (ox0pine on X: a key held to one provider stuck in routing)
-			waited, err := keySlot(r.Context())
-			nearInKey += waited
-			if err != nil {
-				call.Status, call.Error = canceled(r.Context())
-				break
-			}
-			done, ok := s.nearCap.tryTake(c.who())
-			// a slot of its lane this request took already, handed it
-			// as it left another's queue (waitMate), is its own turn,
-			// not one out on the account
-			own := 0
-			if handed.release != nil && handed.who == c.who() {
-				own = 1
-			}
-			out, _, _ := s.lanes.out(c.who())
-			if (!ok || out > own) && i < len(cands)-1 && !nearBehind[c.who()] {
-				if ok {
-					done()
-				}
-				nearBehind[c.who()] = true
-				cands = append(slices.Delete(slices.Clone(cands), i, i+1), c)
-				i--
-				continue
-			}
-			held := false
-			if !ok {
-				// the wait is a known one (noteWait), and the Routing page
-				// says the turn is queued, not that routing goes on
-				// (tmr11235 on X: "路由中" until the turn before it ended)
-				stopQueue := s.showQueued(r.Context(), tr)
-				done, err = s.nearCap.take(r.Context(), c.who())
-				stopQueue()
-				if err != nil {
-					// the agent went away while it waited: nothing was sent
-					call.Status, call.Error = canceled(r.Context())
-					break
-				}
-				held = true
-			}
-			if out, _, _ := s.lanes.out(c.who()); out > own {
-				// turns sent before it came near its cap are still out
-				// on it, other sessions' among them: no reading has what
-				// they spend, so they end first (yalifesign on X: capped
-				// at 90%, five sessions at once, used to 100%)
-				stopQueue := s.showQueued(r.Context(), tr)
-				err = s.lanes.idle(r.Context(), c.who(), own)
-				stopQueue()
-				if err != nil {
-					done()
-					call.Status, call.Error = canceled(r.Context())
-					break
-				}
-				held = true
-			}
-			_, ended, back := s.lanes.out(c.who())
-			if nearCapAgain(r.Context(), c, nearUsed, nearAhead, held, ended) {
-				// every turn back before it was read is in it
-				s.lanes.readThrough(c.who(), back)
-			}
-			nearDone = done
-			// let in, the turn is out on the account from here, as a turn
-			// found far from its cap is from its check: a turn checked
-			// before this one took its lane saw none out, was found far
-			// at a reading 6 points under its cap, and the two went past
-			// it together. One step with the far turns' check and count
-			s.nearCap.check.Lock()
-			h := s.nearCapHeld(c, time.Now())
+			// strictKeep keeps it.
+			h := atCap
 			if h == nil {
-				onWay = s.lanes.plan(c.who())
+				// The slot of its gateway key's is taken first, as every try
+				// takes it before its lane: a turn kept on this account after
+				// a passing failure holds the key's slot, and one that took
+				// the account's turn it gave back, then waited for the key's,
+				// left each waiting for the other's till the agents hung up
+				// (ox0pine on X: a key held to one provider stuck in routing)
+				waited, err := keySlot(r.Context())
+				nearInKey += waited
+				if err != nil {
+					call.Status, call.Error = canceled(r.Context())
+					break
+				}
+				done, ok := s.nearCap.tryTake(c.who())
+				// a slot of its lane this request took already, handed it
+				// as it left another's queue (waitMate), is its own turn,
+				// not one out on the account
+				own := 0
+				if handed.release != nil && handed.who == c.who() {
+					own = 1
+				}
+				out, _, _ := s.lanes.out(c.who())
+				if (!ok || out > own) && i < len(cands)-1 && !nearBehind[c.who()] {
+					if ok {
+						done()
+					}
+					nearBehind[c.who()] = true
+					cands = append(slices.Delete(slices.Clone(cands), i, i+1), c)
+					i--
+					continue
+				}
+				held := false
+				if !ok {
+					// the wait is a known one (noteWait), and the Routing page
+					// says the turn is queued, not that routing goes on
+					// (tmr11235 on X: "路由中" until the turn before it ended)
+					stopQueue := s.showQueued(r.Context(), tr)
+					done, err = s.nearCap.take(r.Context(), c.who())
+					stopQueue()
+					if err != nil {
+						// the agent went away while it waited: nothing was sent
+						call.Status, call.Error = canceled(r.Context())
+						break
+					}
+					held = true
+				}
+				if out, _, _ := s.lanes.out(c.who()); out > own {
+					// turns sent before it came near its cap are still out
+					// on it, other sessions' among them: no reading has what
+					// they spend, so they end first (yalifesign on X: capped
+					// at 90%, five sessions at once, used to 100%)
+					stopQueue := s.showQueued(r.Context(), tr)
+					err = s.lanes.idle(r.Context(), c.who(), own)
+					stopQueue()
+					if err != nil {
+						done()
+						call.Status, call.Error = canceled(r.Context())
+						break
+					}
+					held = true
+				}
+				_, ended, back := s.lanes.out(c.who())
+				if nearCapAgain(r.Context(), c, nearUsed, nearAhead, held, ended) {
+					// every turn back before it was read is in it
+					s.lanes.readThrough(c.who(), back)
+				}
+				nearDone = done
+				// let in, the turn is out on the account from here, as a turn
+				// found far from its cap is from its check: a turn checked
+				// before this one took its lane saw none out, was found far
+				// at a reading 6 points under its cap, and the two went past
+				// it together. One step with the far turns' check and count
+				s.nearCap.check.Lock()
+				h = s.nearCapHeld(c, time.Now())
+				if h == nil {
+					onWay = s.lanes.plan(c.who())
+				}
+				s.nearCap.check.Unlock()
 			}
-			s.nearCap.check.Unlock()
 			if h != nil {
-				nearDone()
-				nearDone = nil
+				if nearDone != nil {
+					nearDone()
+					nearDone = nil
+				}
 				c.capped = h
 				ws := barredOf([]candidate{c}, c.p, false, from, nil)
 				msg, back := cappedError(call.Model, ws, time.Now())
@@ -5224,15 +5250,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// an answer that ends the turn, held whole: the reviewer reads
 			// it before the agent has it
 			if said, ok := finalAnswer(from, hw.held.Bytes()); ok {
-				redo, why, err := s.review(r.Context(), reviewReq, said, reviewer)
+				redo, why, err := s.review(r.Context(), reviewReq, said, reviewer, reviewRoom(cands, reviewer))
 				switch {
 				case err != nil:
+					// not counted: a later answer of the turn is reviewed
 					reviewedAs = "unreviewed"
 				case redo:
 					reviewedAs = "redo"
 					hw.failure, hw.failMsg = http.StatusBadGateway, reviewRedo+": "+why
+					noteReviewed(reviewKey, reviewTurnN, true, time.Now())
 				default:
 					reviewedAs = "approved"
+					noteReviewed(reviewKey, reviewTurnN, false, time.Now())
 				}
 			}
 		}
@@ -5438,7 +5467,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
 			}
 			cands = reviewerFirst(cands, i+1, reviewer)
-			noteRedone(reviewKey, reviewTurnN, time.Now())
 			try.Fail = failOther
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			skipped = append(skipped, c.label()+": "+call.Error)
@@ -6792,8 +6820,9 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		return writePrevNotFound(w, id)
 	}
 	// every request to the provider goes through its own proxy, if it has
-	// one (#237)
-	r = r.WithContext(p.Via(r.Context()))
+	// one (#237), or the model's own (rigentei on X): Via reads the model
+	// off the ctx, so it is said first
+	r = r.WithContext(p.Via(provider.WithModel(r.Context(), p.ID, model)))
 	// the reply says who answered it (#822)
 	noteMember(w, r, p, model)
 	// A Claude Code subscription must run through the genuine binary. Direct
@@ -6821,7 +6850,8 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		msg := nameOnce(p, err.Error())
 		return writeError(w, from, 502, msg), msg
 	} else if m != model {
-		r, model = r.WithContext(ctx), m
+		// the model Auto picked, through its own proxy if it has one
+		r, model = r.WithContext(p.Via(provider.WithModel(ctx, p.ID, m))), m
 		noteMember(w, r, p, model)
 	}
 	// a backend that only streams gets a non-streaming request translated
@@ -7195,7 +7225,10 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		sent := s.withoutRefusedShapes(p, body)
 		betas := len(s.refuseBetas(p, b)) > 0
 		shapes := s.refuseShapes(p, b, body)
-		if bound := s.refuseBoundThinking(p, b, sent); !betas && !shapes && !bound {
+		bound := s.refuseBoundThinking(p, b, sent)
+		// thinking "enabled" turned away for a model that thinks
+		// adaptively alone (thinking_needed.go)
+		if adaptive := s.refuseEnabledThinking(p, b, body); !betas && !shapes && !bound && !adaptive {
 			return res, nil
 		}
 		res, err = s.forwardOnce(ctx, p, to, path, body, in)
@@ -7259,11 +7292,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// what every path to an Anthropic endpoint sends, relayed or
 		// built, with the model named as the vendor names it; before the
 		// shapes a provider refused are taken out, as it asks a display
-		if m := modelOf(body); m == "" || s.fits(p.ID, thinkingNeeded(m), to) {
-			// not for a model whose upstream said thinking must be
-			// "enabled" (thinkingNeededRefusal): that type it keeps
-			body = adaptiveThinking(body)
-		}
+		// not for a model whose upstream said thinking must be "enabled"
+		// (thinkingNeededRefusal): that type it keeps, unless its upstream
+		// turned "enabled" away since (adaptiveNeededRefusal)
+		body = s.thinkingAsTaken(p, body)
 		// display is Claude's: pi-ai (DeepSeek Harness) asks it of every
 		// model that reasons, and Alibaba Cloud's Qwen turns it away
 		body = withoutForeignDisplay(body)
@@ -7325,7 +7357,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 			// a thinking budget the user's fields put in is fitted to a
 			// model that thinks only adaptively as the agent's is, its
 			// display to the provider
-			extra = s.withoutRefusedShapes(p, adaptiveThinking(extra))
+			extra = s.withoutRefusedShapes(p, s.thinkingAsTaken(p, extra))
 		}
 		body = extra
 	}
@@ -7789,6 +7821,14 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// alone; to this API the item is its summary, as before
 		body = withoutClaudeSeals(body)
 	}
+	// a Messages client that asked for one body, of a remote magpie:
+	// asked streamed, so a proxy in front of it (a Cloudflare Tunnel's 524
+	// at about 100s) sees the remote's keepalives while the model is
+	// quiet, and the stream gathered into the body (gatherMessages, #8484)
+	wholeMessages := proto == provider.Anthropic && p.IsRemoteMagpie() && !streamOf(body)
+	if wholeMessages {
+		body = withFields(body, map[string]any{"stream": true})
+	}
 	// a client that asked for one body, of an account that only streams:
 	// asked streamed, the stream read here (gathered)
 	var gather *gathered
@@ -8046,7 +8086,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// reasoning off at a level the model turned away before (below), at its
 	// lowest
 	asked := bodyEffort(proto, body)
-	effort := fitFor(p, model, asked)
+	effort := s.fitTaken(p, model, fitFor(p, model, asked))
 	if offEffort(effort) && s.turnedAway(p, model, effort, proto) {
 		effort = onEffort(p, model)
 	}
@@ -8557,6 +8597,25 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 		}
 	}
+	if e := bodyEffort(proto, body); res.StatusCode == http.StatusBadRequest && e != "" && !offEffort(e) {
+		// a level the vendor doesn't take on the model, turned away with
+		// the ones it does (effort_clamp.go): asked again once at the
+		// nearest of those, and so from then on
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		res.Body.Close()
+		res.Body = io.NopCloser(bytes.NewReader(b))
+		if to, ok := s.effortClamp(p, model, e, res.StatusCode, b); ok {
+			if nb := withBodyEffort(proto, body, to); !bytes.Equal(nb, body) {
+				body = nb
+				if at, _ := r.Context().Value(wireAtKey{}).(*wireAt); at != nil {
+					at.effort, at.set = to, true
+				}
+				if res, err = s.forward(r.Context(), p, proto, path, p.Prepare(body), r.Header); err != nil {
+					return writeError(w, proto, 502, nameOnce(p, err.Error())), err.Error(), true
+				}
+			}
+		}
+	}
 	if e := bodyEffort(proto, body); res.StatusCode == http.StatusBadRequest && proto != provider.Anthropic && !offRetried && (e == "" || offEffort(e)) {
 		// no reasoning effort, or none, turned away by a model that needs
 		// one (a Codex title on a model other than its own asks none,
@@ -8639,6 +8698,31 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	}
 	defer res.Body.Close()
 	u.RequestID = requestID(res.Header)
+	if wholeMessages && res.StatusCode < 400 {
+		// the stream a client that asked for one body was relayed
+		// (wholeMessages), gathered into that body: the reply, or the
+		// error its stream ended with as the status a JSON reply would
+		// have had, and from here on either is read as one
+		// (gather_messages.go)
+		gb, sse := eventStream(res)
+		if !sse {
+			res.Body = io.NopCloser(gb)
+		} else {
+			message, status, err := gatherMessages(gb)
+			if err != nil {
+				msg := nameOnce(p, err.Error())
+				if r.Context().Err() != nil {
+					status = 499
+				}
+				return writeError(w, proto, status, msg), msg, true
+			}
+			res.StatusCode = status
+			res.Status = strings.TrimSpace(strconv.Itoa(status) + " " + http.StatusText(status))
+			res.ContentLength = int64(len(message))
+			res.Header.Set("Content-Type", "application/json")
+			res.Body = io.NopCloser(bytes.NewReader(message))
+		}
+	}
 	if res.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		msg := explained(p, model, res, b)
@@ -9540,6 +9624,9 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 	var beforeOff *Request
 	var toolsRefusal []byte
 	offAsked := false
+	// a level the vendor turned away was asked again at one it takes
+	// (effortClamp); once
+	effortClamped := false
 	// the reply limit was filled in, the client having named none
 	// (fillsOutput)
 	filledOutput := false
@@ -9586,6 +9673,11 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		if offEffort(req.Effort) && s.turnedAway(p, model, req.Effort, to) {
 			r := *req
 			r.Effort, req = onEffort(p, model), &r
+		}
+		if e := s.fitTaken(p, model, req.Effort); e != req.Effort {
+			// at a level the vendor said the model takes (effortClamp)
+			r := *req
+			r.Effort, req = e, &r
 		}
 		if to == provider.Anthropic && req.ThinkOff && !s.fits(p.ID, offRefused(model), to) {
 			req = thinkingBackOn(p, model, req)
@@ -10029,6 +10121,15 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			s.markUnfit(p.ID, formatRefused(model), to)
 			req = req.inSystem()
 			continue
+		}
+		if !effortClamped {
+			if _, ok := s.effortClamp(p, model, req.Effort, res.StatusCode, b); ok {
+				// a level the vendor doesn't take on the model, turned
+				// away with the ones it does: asked again once at the
+				// nearest of those (fitTaken, above), and so from then on
+				effortClamped = true
+				continue
+			}
 		}
 		if offEffort(req.Effort) && res.StatusCode == http.StatusBadRequest && (effortLevelsNamed.Match(b) || p.IsVertex() && geminiRefusedLevel(b) != "") {
 			// reasoning turned off, which the model refuses naming the
@@ -11947,7 +12048,7 @@ func conversationID(in http.Header, body []byte) string {
 // its runtime context after it, the same in every session of a folder. nil
 // for another agent, or a newest message that isn't text alone.
 func dshLastConvs(agent string, body []byte) []string {
-	if agent != "dsh" {
+	if !isDshAgent(agent) {
 		return nil
 	}
 	var m struct {

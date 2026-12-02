@@ -405,6 +405,11 @@ type stateJSON struct {
 	// GatewayHeld: the program that has the gateway's port when this magpie
 	// couldn't listen on it, as far as it could be read (gateway.PortHeld)
 	GatewayHeld *gateway.PortHeld `json:"gatewayHeld,omitempty"`
+	// Fetching: a plugin's account offers the models from before its
+	// sign-in or the plugins changed while they are listed again
+	// (provider.PluginListsComing); the page reads again until they are
+	// in, an open model picker with them (#8562)
+	Fetching bool `json:"fetching,omitempty"`
 	// OptionLists are the fields' option lists, each once, that a field's
 	// List names (shareOptions), as indexes into Options, where each option
 	// is once: with real accounts 13 agents' model pickers offered the same
@@ -2953,9 +2958,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// the Usage page's order of its cards, which the tray panel's Allowances
 	// tab follows, what that tab leaves out, the clients the page's Agents
 	// list leaves out, the allowance cards its Overview leaves out
-	// (CardsHidden), and a client it counts as one of the agents (Count,
-	// #1958; As "" counts it on its own again), in magpie's settings; one
-	// not sent stays as it is
+	// (CardsHidden), a client it counts as one of the agents (Count,
+	// #1958; As "" counts it on its own again), and a provider whose cards
+	// it shows inside another's (Bound; To "" shows them on their own
+	// again), in magpie's settings; one not sent stays as it is
 	mux.HandleFunc("POST /api/usage/arrange", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Order         *[]string
@@ -2964,6 +2970,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			CardsHidden   *[]string
 			WindowsHidden *[]string
 			Count         *struct{ Client, As string }
+			Bound         *struct{ From, To string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -2977,6 +2984,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 			s.ClientAgents = m
+		}
+		if in.Bound != nil {
+			m, err := bindUsage(s.UsageBound, in.Bound.From, in.Bound.To)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			s.UsageBound = m
 		}
 		if in.Order != nil {
 			s.UsageOrder = *in.Order
@@ -3691,9 +3706,11 @@ func held(h http.Handler) http.Handler {
 			// 5x the CPU.
 			defer tightenGC()()
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/update/using" && r.URL.Path != "/api/page-away" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/update/using" && r.URL.Path != "/api/page-away" && r.URL.Path != "/api/egress/check" {
 			// anything that may have written drops what was held, once it
-			// has answered with it (a page's word of input writes nothing).
+			// has answered with it (a page's word of input writes nothing,
+			// nor does a way-out lookup, which Claude's editor makes as it
+			// opens and whose result the providers' rows read live: #8072).
 			// A GET writes nothing, under /api or not: the page's own
 			// files, icons and logos each dropped every provider's, agent's
 			// and catalog's lists, ~90 a page open, and the next read
@@ -3746,6 +3763,7 @@ func state() stateJSON {
 		s.FX = costFX(s.Settings)
 	}
 	s.Unlisted = unlistedModels()
+	s.Fetching = provider.PluginListsComing()
 	s.CLIBehind = cliBehind()
 	s.ConfigBlocked = configBlocked()
 	if served.Load() == nil {
@@ -4326,6 +4344,38 @@ func editRedactRule(rules []redact.Rule, at int, was, to redact.Rule) ([]redact.
 	next := slices.Clone(rules)
 	next[at] = tidy[0]
 	return next, nil
+}
+
+// bindUsage is the user's UsageBound with from's cards shown inside to's
+// on the Overview, or on their own again when to is "". One level only: a
+// provider is not bound to itself, to one bound on, nor while others are
+// shown inside its own card.
+func bindUsage(m map[string]string, from, to string) (map[string]string, error) {
+	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+	if from == "" {
+		return nil, fmt.Errorf("no provider to bind")
+	}
+	out := maps.Clone(m)
+	if out == nil {
+		out = map[string]string{}
+	}
+	if to == "" {
+		delete(out, from)
+		return out, nil
+	}
+	if to == from {
+		return nil, fmt.Errorf("%s can't be shown inside its own card", from)
+	}
+	if on, ok := out[to]; ok {
+		return nil, fmt.Errorf("%s is shown inside %s already", to, on)
+	}
+	for k, v := range out {
+		if v == from {
+			return nil, fmt.Errorf("%s shows %s inside its card", from, k)
+		}
+	}
+	out[from] = to
+	return out, nil
 }
 
 // countClient is the user's ClientAgents with client counted as the agent

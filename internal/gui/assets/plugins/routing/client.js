@@ -886,16 +886,29 @@ function routingPage(part) {
     const ag = agentOf(r.agent);
     return ag?.name && ag.name !== k ? `${ag.name} · ${k}` : k;
   }
-  const computerOf = (r) => r.client ? r.clientName || r.client : "";
+  // A request a proxy passed on (r.clientFwd: magpie in a cluster behind
+  // an ingress, which every client reached it through, named by the
+  // cluster's DNS: justforlxz on X) is named by the client the proxy says
+  // it came from, by the proxy's address, and told apart by it. That
+  // address is the proxy's word, which the gateway judges nothing by: it
+  // is shown as such under the pointer (proxyReported).
+  const computerOf = (r) => r.clientFwd ? t("{client} via {proxy}", { client: r.clientFwd, proxy: r.client })
+    : r.client ? r.clientName || r.client : "";
+  // a node's small line has room for the client alone: the proxy is under
+  // the pointer, and in the rows and the panel's rows
+  const nodeComputer = (r) => r.clientFwd || computerOf(r);
+  const proxyReported = (r) => t("{client}, as the proxy at {proxy} reported it", { client: r.clientFwd, proxy: r.clientName ? `${r.clientName} (${r.client})` : r.client });
   const callerName = (r) => [whoName(r), computerOf(r)].filter(Boolean).join(" · ");
   // callerLines head a caller's tooltip: its name, then its agent's when
   // the name doesn't say it already, then its computer's address when the
-  // name gives the computer's name
+  // name gives the computer's name, or what the proxy reported
   const callerLines = (r) => {
     const c = callerName(r), a = agentName(r.agent);
-    return [...(c === a || c.startsWith(a + " · ") ? [c] : [c, a]), ...(r.client && r.clientName ? [r.client] : [])];
+    return [...(c === a || c.startsWith(a + " · ") ? [c] : [c, a]), ...(r.clientFwd ? [proxyReported(r)] : r.client && r.clientName ? [r.client] : [])];
   };
-  const srcOf = (r) => (r.callerKey ? r.agent + "\u0001" + r.callerKey : r.agent) + (r.client ? "\u0002" + r.client : "");
+  // one proxy's clients each their own; a proxy's word never joins a
+  // computer that reached magpie itself (the "\u0003")
+  const srcOf = (r) => (r.callerKey ? r.agent + "\u0001" + r.callerKey : r.agent) + (r.client ? "\u0002" + (r.clientFwd ? "\u0003" + r.clientFwd : r.client) : "");
   // userShown is an account of provider as the user named it in magpie
   // (provider.AccountNames, #1515), else as its plugin's usage names it
   // (accountUsers, #4416), else as its vendor names it. The name
@@ -2171,14 +2184,23 @@ function routingPage(part) {
   const src = () => rp ? rp.routes : routes; // the routes the stage plays from
   const LINGER = 12e3;      // how long an agent's last request stays on the stage
   let gen = 0, trips = [], waiters = [];
-  // a dot let go at an account waits there while it answers: it stays at
-  // the end of the wire to it as the stage is laid out again, the window
-  // resized or the view coming back narrow then wide (#1859: posed once,
-  // it stayed where the account had been)
-  const holds = new Map(); // packet → the row it waits at
+  // a dot let go at an account waits there while it answers (held: it
+  // fades, slowTick), and between flights a dot waits where the last one
+  // ended: at magpie for routing to pick, or for the next try after one
+  // failed, or at the account for the reply's tokens. Wherever it waits it
+  // stays at the end of the wires it waits by as the stage is laid out
+  // again, another agent coming onto it, the window resized or the view
+  // coming back narrow then wide (#1859: posed once, it stayed where the
+  // account had been). Only a held dot followed, so one back at magpie
+  // for a try a minute later stayed where magpie had been, floating off
+  // every wire (@shittosurunano on X, 12-02). The wires are looked up
+  // each time: a stage built again has new ones.
+  const holds = new Set(); // packets held at the row that answers
+  const rests = new Map(); // packet → the legs it waits at the end of, as they are now
   function holdAll() {
-    for (const [dot, row] of holds) pose({ dot, legs: wiresTo(row).map((p) => ({ p })) }, 1);
+    for (const [dot, legs] of rests) pose({ dot, legs: legs() }, 1);
   }
+  const rest = (dot, legs) => { rests.set(dot, legs); pose({ dot, legs: legs() }, 1); };
   let capQ = [], capAt = -1e9, capLo = false, flipUntil = 0;
   // the frame loop's own state; see frame below
   let seen = false, lastFrame = 0, ticking = 0;
@@ -2199,6 +2221,7 @@ function routingPage(part) {
   // fly carries a dot along paths one after another, as one flight — and
   // the magpie holding it in its beak, if there is one
   const fly = (dot, bird, legs, ms) => new Promise((res) => {
+    rests.delete(dot); // it waits no more: it flies
     if (!shown()) { res(); return; } // no hidden frame is needed to finish it
     const tr = { dot, bird, legs, t0: performance.now(), ms: still() ? 0 : ms, res, g: gen };
     pose(tr, 0);
@@ -3139,7 +3162,7 @@ function routingPage(part) {
       const n = now(), going = pinned ? [] : [...src().values()].filter((x) => srcOf(x) === id && (!x.done || at(x.time) + (x.ms || 0) > n - LINGER));
       const fs = foldersOf([...new Set([...going, ...rs.filter((x) => srcOf(x) === id)])].sort((x, y) => x.id - y.id));
       // told again every second (countdown): only what changed is written
-      const pc = computerOf(r), many = fs.length > 1;
+      const pc = nodeComputer(r), many = fs.length > 1;
       setText(a.mdl, pc || (many ? fs.map(lastLevel).join(", ") : r.model));
       // the effort the last try was sent at, else the one asked; how it
       // came to be on hover
@@ -3524,6 +3547,10 @@ function routingPage(part) {
       // rest with it (#1960)
       const r = src().get(row.rid) || pinned || cur, { answered, rests, gave, went } = findings(r);
       const w = row.w, rest = rests.get(w.id) || rests.get(w.id + "\u0000" + (w.model || "")), resting = rest && at(rest.until) > n;
+      // v: w as its bar says it, the plan's window (planSeat); f: the
+      // window its words say, v but where routing held it back by its own
+      const v = planSeat(w);
+      let f = v;
       const smart = r.order[0] && id === seat(r.order[0]) && smartFor(r), said = smart ? t("picked for “{intent}”", { intent: smart }) : "";
       // the session it answers or answered, by its title, so which one
       // has the account shows (connor_yang on Discord): the request's
@@ -3548,7 +3575,7 @@ function routingPage(part) {
       else if (answered.has(id)) { s = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said); named = titleOf(r); }
       else if (gave.has(id)) s = t("{status} · {fail} · passed to {agent}", { status: gave.get(id).status, fail: failWord(gave.get(id).fail, gave.get(id).rest), agent: agentName(r.agent) });
       else if (went.has(id)) s = wentSay(went.get(id));
-      else if (spreadPast(r, w)) s = w.known ? quota(w, "{n} used · other sessions on it · a new one went to one with fewer", "{n} left · other sessions on it · a new one went to one with fewer") : t("other sessions on it · a new one went to one with fewer");
+      else if (spreadPast(r, w)) s = w.known ? quota(v, "{n} used · other sessions on it · a new one went to one with fewer", "{n} left · other sessions on it · a new one went to one with fewer") : t("other sessions on it · a new one went to one with fewer");
       else if (w.noURL) s = noURLWord(w);
       else if (w.reserve) s = t("in reserve · {n} at once", { n: w.reserve });
       else if (w.sunk && !lifted(sunkKey(w), at(w.sunk))) s = t("rate limited at {time} · at the back", { time: clock(w.sunk) });
@@ -3559,17 +3586,22 @@ function routingPage(part) {
       // used" and its bar said the seat that always can answer was spent
       // (#3763). The gateway says .free under a routing that weighs by it.
       else if (w.free) s = t("free · costs nothing");
+      // its figure is the plan's window, as its bar (v), but where the
+      // words are why routing held it back, of the window it went by: the
+      // row names that one ("5h 2% left · all but used up"), as a resting
+      // row says its own in red
       else if (w.known) {
-        const soon = usedRenews(w);
-        s = w.creditsLast && !r.order[0]?.creditsLast ? quota(w, "{n} used · on credits · after the others", "{n} left · on credits · after the others")
-          : tiered(w) && group(w) === "spent" && w.credits ? quota(w, "{n} used · on credits", "{n} left · on credits")
-          : tiered(w) && group(w) === "spent" ? quota(w, "{n} used · all but used up", "{n} left · all but used up")
-          : tiered(w) && group(w) === "low" ? quota(w, "{n} used · kept for last", "{n} left · kept for last")
-          : (b = behindWhy(r, w)) === "kept" ? quota(w, "{n} used · conversation kept on another", "{n} left · conversation kept on another")
-          : b === "sooner" && soon ? quota(w, "{n} used · renews in {d} · one renewing sooner goes first", "{n} left · renews in {d} · one renewing sooner goes first", { d: dur(soon - n) })
-          : b === "expires" && soon ? quota(w, "{n} used · renews in {d} · one whose credits expire sooner goes first", "{n} left · renews in {d} · one whose credits expire sooner goes first", { d: dur(soon - n) })
-          : b === "sooner" ? quota(w, "{n} used · one renewing sooner goes first", "{n} left · one renewing sooner goes first")
-          : soon ? quota(w, "{n} used · renews in {d}", "{n} left · renews in {d}", { d: dur(soon - n) }) : quota(w, "{n} used", "{n} left");
+        if ((w.creditsLast && !r.order[0]?.creditsLast) || (tiered(w) && group(w) !== "fine")) f = w;
+        const soon = usedRenews(f);
+        s = w.creditsLast && !r.order[0]?.creditsLast ? quota(f, "{n} used · on credits · after the others", "{n} left · on credits · after the others")
+          : tiered(w) && group(w) === "spent" && w.credits ? quota(f, "{n} used · on credits", "{n} left · on credits")
+          : tiered(w) && group(w) === "spent" ? quota(f, "{n} used · all but used up", "{n} left · all but used up")
+          : tiered(w) && group(w) === "low" ? quota(f, "{n} used · kept for last", "{n} left · kept for last")
+          : (b = behindWhy(r, w)) === "kept" ? quota(f, "{n} used · conversation kept on another", "{n} left · conversation kept on another")
+          : b === "sooner" && soon ? quota(f, "{n} used · renews in {d} · one renewing sooner goes first", "{n} left · renews in {d} · one renewing sooner goes first", { d: dur(soon - n) })
+          : b === "expires" && soon ? quota(f, "{n} used · renews in {d} · one whose credits expire sooner goes first", "{n} left · renews in {d} · one whose credits expire sooner goes first", { d: dur(soon - n) })
+          : b === "sooner" ? quota(f, "{n} used · one renewing sooner goes first", "{n} left · one renewing sooner goes first")
+          : soon ? quota(f, "{n} used · renews in {d}", "{n} left · renews in {d}", { d: dur(soon - n) }) : quota(f, "{n} used", "{n} left");
       } else if (w.kind === "account") s = (!day && winsOf(w)[0]) || (!day && cardError(w) ? t("Allowance unavailable — hover for why") : t("what's left not known yet"));
       else if (w.routing === "usage") s = t("{n} tokens lately", { n: tokens(w.tokens || 0) });
       else if (w.aside) s = t("{api} only · after the others", { api: API[w.speaks] || w.speaks || t("any API") });
@@ -3580,7 +3612,7 @@ function routingPage(part) {
       // A resting row says when it is back instead, a free one has nothing
       // to renew, and a row that says it already isn't told twice.
       if (!resting && !w.unlisted && w.known && !w.free) {
-        const soon = usedRenews(w), renew = soon > n ? t("renews in {d}", { d: dur(soon - n) }) : "";
+        const soon = usedRenews(f), renew = soon > n ? t("renews in {d}", { d: dur(soon - n) }) : "";
         if (renew && !s.includes(renew)) s += " · " + renew;
       }
       // the title in a span of its own, one line cut short however the
@@ -3618,7 +3650,7 @@ function routingPage(part) {
       }
       const bar = w.known && !w.free && w.balance == null;
       row.li.classList.toggle("nobar", !bar);
-      row.bi.style.width = bar ? fill(w) : "0";
+      row.bi.style.width = bar ? fill(v) : "0";
       // on: the row answers or answered the request shown; flying: a
       // request is with it now. Only that moves (the dot's pulse, the
       // wire's flow): an answer that is over stays lit, still, or a
@@ -4512,7 +4544,7 @@ function routingPage(part) {
     // and why it went on another model than it named
     const folder = (movedSays(r) ? "\n" + movedWhy(r) : "") + (r.folder ? "\n" + t("Folder") + ": " + r.folder : "")
       + (r.callerKey ? "\n" + t("Gateway key") + ": " + keyName(r) : "")
-      + (r.client ? "\n" + t("Computer") + ": " + (r.clientName ? `${r.clientName} (${r.client})` : r.client) : "");
+      + (r.client ? "\n" + t("Computer") + ": " + (r.clientFwd ? proxyReported(r) : r.clientName ? `${r.clientName} (${r.client})` : r.client) : "");
     const w = !noAnswer(how) && r.tries.length > 1 && tr && tried(r, tr);
     if (!w) return head + r.provider + folder;
     const first = r.tries[0], f = tried(r, first);
@@ -5147,16 +5179,34 @@ function routingPage(part) {
   // moved on) is taken out first: left where it was, every row after it was
   // put in again in front of it, ~40 rows moved and laid out on each of the
   // updates a busy gateway sends a second (#3164).
-  function placeRows(els) {
+  //
+  // The row the reader is at stays where it is on the screen: a request
+  // come in above it (one each time a magpie sets off) moves the rows
+  // above, not the one read. Put back to where the list was scrolled, a
+  // row the browser's own anchoring had kept still was pushed down one
+  // row's height each request, and scrolling the list down through them
+  // the rows jumped back against the scroll (@shittosurunano on X: 喜鹊飞
+  // 的时候上下滚动，页面来回上下闪烁抽搐). At its top, the list stays at
+  // its top, the newest coming in there. A windowed list keeps its own
+  // (drawList), measured before its gaps change.
+  function placeRows(els, keepRead) {
     const kids = reqs.children;
     if (kids.length === els.length && els.every((e, i) => kids[i] === e)) return;
     rowsMoved = true;
-    const listTop = reqs.scrollTop;
+    const listTop = reqs.scrollTop, want = new Set(els);
+    let anchor = null, anchorAt = 0;
+    if (keepRead && listTop >= 1) {
+      const top = reqs.getBoundingClientRect().top;
+      for (const e of kids) {
+        if (!want.has(e) || e === sizer || e.classList.contains("rt-gap")) continue;
+        const r = e.getBoundingClientRect();
+        if (r.bottom > top) { anchor = e; anchorAt = r.top; break; }
+      }
+    }
     let kept = 0;
     for (const e of els) if (e.parentNode === reqs) kept++;
     if (kept * 2 < els.length) reqs.replaceChildren(...els);
     else {
-      const want = new Set(els);
       for (const e of [...kids]) if (!want.has(e)) e.remove();
       let at = reqs.firstElementChild;
       for (const e of els) {
@@ -5165,14 +5215,19 @@ function routingPage(part) {
       }
       while (at) { const n = at.nextElementSibling; at.remove(); at = n; }
     }
-    if (reqs.scrollTop !== listTop) reqs.scrollTop = listTop;
+    // written only when the browser hasn't kept it there itself: a write
+    // while the reader's scroll plays on fights it
+    if (anchor) {
+      const by = anchor.getBoundingClientRect().top - anchorAt;
+      if (Math.abs(by) >= 0.5) reqs.scrollTop += by;
+    } else if (reqs.scrollTop !== listTop) reqs.scrollTop = listTop;
   }
   function drawList() {
     const n = listItems.length;
     fillSizer(listItems.filter((x) => !isHead(x)));
     if (n < WIN_MIN) {
       reqs.classList.remove("win");
-      return placeRows([...listItems.map(itemEl), sizer]);
+      return placeRows([...listItems.map(itemEl), sizer], true);
     }
     reqs.classList.add("win");
     // out of sight (another view, the window hidden) nothing has a height:
@@ -5416,14 +5471,40 @@ function routingPage(part) {
     const ws = (q.windows || []).filter((w) => !w.aside || isPool(w));
     return ws.some((w) => !w.unlimited && !w.text && (w.limit > 0 || w.used != null)) ? { ...q, windows: ws } : q;
   }
+  // planWindow: the window a plan's bar is, of ws that say a share: the
+  // longest-running (windowHours: credits, a month, a week), the tightest
+  // of those as long. Not a short one used up: chen on Discord, a Command
+  // Code account's 5 hours used up left its bar empty over 35.9% of its
+  // credits and 39.1% of its week, while its row said in red that it
+  // was used up and when it is back. Null with none
+  function planWindow(ws) {
+    const has = ws.filter((w) => !w.unlimited && !quotaNoShare(w));
+    return has.length ? has.reduce((a, b) => {
+      const ha = windowHours(a), hb = windowHours(b);
+      return hb > ha || (hb === ha && b.used > a.used) ? b : a;
+    }) : null;
+  }
+  // planSeat: w as its row's bar and figure say it, the plan's window
+  // (planWindow) of what the Usage page read for the account that stops
+  // it, in place of the fullest one routing weighed it by, so the row's
+  // words name the window its bar is. w itself on a kept day, with no card
+  // or when the two are one window; routing's tiers and order still go by w
+  function planSeat(w) {
+    const q = day || w.kind !== "account" || w.free || w.balance != null ? null : cardOf(w);
+    const ws = q ? familyWindows(stopping(q).windows) || [] : [];
+    const x = planWindow(ws);
+    if (!x || x.name === (w.usedWindow || (ws.length === 1 ? x.name : ""))) return w;
+    const count = x.limit > 0 ? { amount: x.amount, limit: x.limit, unit: x.unit } : { amount: undefined, limit: undefined, unit: undefined };
+    return { ...w, used: x.used, usedWindow: (familyWindows(q.windows) || []).length > 1 ? x.name : "", ...count, usedRenews: x.resetsAt || "", renews: [] };
+  }
   // foldQuota: what a fold's accounts have left together, from the Usage
   // page's readings (mergeQuotas), as its strip of all of a provider's
   // accounts says it: only when every account in it was read, and all are
   // on one plan, so their windows are alike; a window only some of them
-  // have is left out (mergeQuotas). The figure and the bar are the
-  // tightest window that says a share of those that stop the accounts
-  // (stopping); the rest, and when the first of them starts again, are on
-  // hover. Null when nothing adds up.
+  // have is left out (mergeQuotas). The figure and the bar are the plan's
+  // window (planWindow) of those that say a share and stop the accounts
+  // (stopping), as each account's row has it; the rest, and when the
+  // first of them starts again, are on hover. Null when nothing adds up.
   // Hide plans on the groups page (magpie.routingGroupPlans) is that
   // page's own and leaves this alone (#6861, chen2652: clicked once, it
   // took every fold's bar away here for good, with no word of why)
@@ -5439,8 +5520,9 @@ function routingPage(part) {
     // an account with only its plan's credits (WorkBuddy AI's with no extra
     // ones) has them stop it; with fewer than two such, they aren't added up
     const stops = (familyWindows(mergeQuotas(cards.map(stopping)).windows) || []).filter(hasShare);
-    const from = stops.length ? stops : shares;
-    const bar = from.length ? from.reduce((a, b) => (b.used > a.used ? b : a)) : null;
+    // the bar is the plan's window of them (planWindow), its credits added
+    // up over the accounts, not a 5 hours one of them used up (chen)
+    const bar = planWindow(stops.length ? stops : shares);
     const top = bar || ws[0];
     const same = (w) => w.name === top.name && (w.pool || "") === (top.pool || "");
     const line = (w) => t(w.name) + " " + quotaText(w);
@@ -6066,7 +6148,8 @@ function routingPage(part) {
       if (aside) say(aside, true);
     }
     renderAll();
-    const A = agents.get(srcOf(r));
+    const who = srcOf(r);
+    let A = agents.get(who);
     // an agent past the stage's four (staged) isn't drawn: its request is
     // listed, not flown
     if (!A) {
@@ -6080,24 +6163,32 @@ function routingPage(part) {
     // rt: the route as the gateway has it now — or, dropped from what it
     // keeps, as it was last, over
     const rt = () => routes.get(id) || { ...r, done: true, tries: r.tries.map((x) => ({ ...x, done: true })) };
+    // the agent's node, the seat's row and the wires to them as the stage
+    // has them now: one built again (a request picked) has new ones
+    const agentNow = () => agents.get(who) || A;
+    const legsIn = () => { const a = agents.get(who); return a ? [{ p: a.wire }] : []; };
+    const wiresNow = (seat) => { const w = shownRow(seat); return w ? wiresTo(w) : []; };
     try {
       tick(A.node);
       if (!r.tries.length) { // routing hasn't picked yet: to magpie, to wait there
         await fly(dot, carrier, [{ p: A.wire }], 620);
-        from = tip(A.wire, true);
+        rest(dot, legsIn);
+        from = () => { const a = agents.get(who); return a ? tip(a.wire, true)() : null; };
         tick(hub);
       }
       for (let i = 0; g === gen; ) {
         r = rt();
         if (!routes.has(id)) break;
+        A = agentNow();
         if (i >= r.tries.length) {
           if (r.done) break;
           await until(() => g !== gen || rt().tries.length > i || rt().done);
           continue;
         }
-        const row = shownRow(tryseat(r, r.tries[i])); // a folded key's fold
+        const seat = tryseat(r, r.tries[i]);
+        let row = shownRow(seat); // a folded key's fold
         if (!row) { i++; continue; }
-        flying.set(dot, { id: tryseat(r, r.tries[i]), agent: srcOf(r) });
+        flying.set(dot, { id: seat, agent: srcOf(r) });
         if (!carrier) carrier = bird("req");
         if (from) tick(hub);
         const ws = wiresTo(row);
@@ -6108,8 +6199,8 @@ function routingPage(part) {
         away(carrier);
         carrier = null;
         dot.classList.add("held");
-        holds.set(dot, row);
-        holdAll();
+        holds.add(dot);
+        rest(dot, () => wiresNow(seat).map((p) => ({ p })));
         slowMove();
         await until(() => g !== gen || rt().tries[i].done);
         holds.delete(dot);
@@ -6118,6 +6209,8 @@ function routingPage(part) {
         if (!routes.has(id)) break;
         const tr = r.tries[i];
         dot.classList.remove("held");
+        row = shownRow(seat) || row;
+        A = agentNow();
         if (tryOk(tr)) {
           // the reply's tokens are counted once the route is done
           await until(() => g !== gen || rt().done);
@@ -6128,6 +6221,7 @@ function routingPage(part) {
           dot.classList.add("back");
           dot.setAttribute("r", 4);
           back = bird("res");
+          row = shownRow(seat) || row; A = agentNow();
           await fly(dot, back, home(row, A), 1400);
           flying.delete(dot);
           away(back);
@@ -6157,12 +6251,14 @@ function routingPage(part) {
           tick(A.node);
           break;
         }
-        // back to magpie, which hands the request on to the next
-        await fly(dot, back, [...ws].reverse().map((p) => ({ p, rev: true })), 620);
+        // back to magpie, which hands the request on to the next: it waits
+        // there for it, a minute when the try is put off that long
+        await fly(dot, back, [...wiresTo(row)].reverse().map((p) => ({ p, rev: true })), 620);
         flying.delete(dot);
         away(back);
         dot.classList.remove("back", "err");
-        from = tip(ws[0], false, true);
+        rest(dot, () => [...wiresNow(seat)].reverse().map((p) => ({ p, rev: true })));
+        from = () => { const w = wiresNow(seat)[0]; return w ? tip(w, false, true)() : null; };
         i++;
       }
     } finally { // however it ended, nothing of it stays behind
@@ -6170,6 +6266,7 @@ function routingPage(part) {
       away(back);
       flying.delete(dot);
       holds.delete(dot);
+      rests.delete(dot);
       dot.remove();
       if (playing.get(id) === g) playing.delete(id);
       renderAll();
@@ -6185,7 +6282,7 @@ function routingPage(part) {
   // stopPlays ends whatever is flying: each play sees its gen gone and
   // clears up after itself
   function stopPlays() {
-    gen++; flying.clear(); holds.clear(); playing.clear();
+    gen++; flying.clear(); holds.clear(); rests.clear(); playing.clear();
     for (const p of sky.querySelectorAll(".pkt, .rt-flier")) p.remove();
     wake();
   }
@@ -6356,7 +6453,13 @@ function routingPage(part) {
       const l = tr.legs[i];
       return pointAt(l.p, l.rev ? lens[i] - d : d);
     };
-    if (!total) return;
+    // nowhere to be (its wires gone from the stage, or not laid out yet):
+    // not drawn, rather than left where they were
+    if (!total) {
+      setAttr(tr.dot, "visibility", "hidden");
+      if (tr.bird) setAttr(tr.bird, "visibility", "hidden");
+      return;
+    }
     // every wire ends at a card, and the sky is under the cards: a flight
     // starts and ends a dot clear of them, so a dot held at its seat or
     // waiting at magpie is seen whole
@@ -6366,6 +6469,7 @@ function routingPage(part) {
     tr.dot.removeAttribute("visibility");
     const b = tr.bird;
     if (!b) return;
+    b.removeAttribute("visibility");
     const p0 = point(d - 3), p1 = point(d + 3);
     let vx = p1.x - p0.x, vy = p1.y - p0.y;
     if (Math.abs(vx) + Math.abs(vy) < .01) { vx = b._vx ?? (tr.legs[0].rev ? -1 : 1); vy = 0; }
@@ -7396,6 +7500,16 @@ function routingPage(part) {
     }
     return lines;
   }
+  // planRest: the members of g shown on its card that no bar of bars
+  // (groupQuota's, one a provider) stands for: a member that is a group,
+  // whose provider is off or has no plan read. Null when no member has a
+  // bar, so the card's line is the same with the plans shown or hidden
+  function planRest(g, bars) {
+    const barred = new Set(bars.map((l) => l.dataset.provider));
+    const has = (id) => { const i = memberInfoOf(g, id); return !!i && !i.group && !i.providerOff && barred.has(i.provider); };
+    const shown = shownMembers(g);
+    return shown.some(has) ? shown.filter((id) => !has(id)) : null;
+  }
   // windowHours: how long a window runs, from its name ("5 hours", "7
   // days · Opus", "Weekly", "Month"); Infinity when it doesn't say (a
   // plan's credits)
@@ -8039,7 +8153,7 @@ function routingPage(part) {
   const galHead = el("div", "row-head rt-gal-head"), galBody = el("div", "rt-gal-body");
   galSec.append(galHead, galBody);
   const gComm = { sort: "top", q: "", page: 0, list: null, more: false, busy: null, err: "", at: 0 };
-  let galShown = null, galPlan = null, galRules = null, galTop = 0; // the group opened, its plan and rules, where the list was
+  let galShown = null, galPlan = null, galGroup = null, galTop = 0, galModels = false; // the group opened, its plan and the group itself, where the list was, the models shown
   const galView = () => $("#view-gallery");
   const galQ = el("input", "sess-filter rt-gal-q");
   galQ.type = "search";
@@ -8201,13 +8315,14 @@ function routingPage(part) {
     galTop = galView()?.scrollTop || 0;
     galShown = c;
     galPlan = null;
-    galRules = null;
+    galGroup = null;
+    galModels = false;
     renderGallery();
     if (galView()) galView().scrollTop = 0;
     galSec.querySelector(".rt-gal-back")?.focus({ preventScroll: true });
     try {
       const p = await api("groups/preview", { source: c.id, into: c.imported || "", use: {} });
-      if (galShown === c) { galPlan = p.plan; galRules = p.shared?.group?.rules || null; renderGallery(); }
+      if (galShown === c) { galPlan = p.plan; galGroup = p.shared?.group || null; renderGallery(); }
     } catch (e) {
       if (galShown === c) { galPlan = { err: e.message }; renderGallery(); }
     }
@@ -8218,6 +8333,366 @@ function routingPage(part) {
     renderGallery();
     if (galView()) galView().scrollTop = galTop;
     galBody.querySelector(`.rt-gal-card[data-id="${CSS.escape(id || "")}"]`)?.focus({ preventScroll: true });
+  }
+  // galFlow: a shared group played as the Routing page plays a request,
+  // as its page on usemagpie.ai plays it (site/groups.js STAGE), with each
+  // model as it would be here. A magpie carries each turn from the agent
+  // to magpie, which checks the rules from the top and sends it on to the
+  // first that matches; another brings the answer back, and the turn's
+  // tool round stays on that model. A group with no rules sends requests
+  // as its routing does: one rate limited passes the request on, one used
+  // up hands over. It rests out of sight and stops once the page lets it
+  // go; a rule clicked opens, and is played next. Kept while the same
+  // group and plan are open: drawn again, it would start over.
+  let galFlowKept = null;
+  function galFlow(c, g, plan) {
+    if (galFlowKept?.c !== c || galFlowKept.plan !== plan || galFlowKept.node?.dataset.gone) galFlowKept = { c, plan, node: flowOf(g, plan) };
+    return galFlowKept.node;
+  }
+  // a rule's intent as its first sentence
+  const gistOf = (s) => s.match(/^(.+?[.。!?！？])(\s|$)/s)?.[1].replace(/[.。]$/, "") || s;
+  const AGENT_MARK = '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7.5 10l3 2.5-3 2.5M12.5 15h4"/>';
+  const FLOW_SIM = 5; // a group without rules: its first models, played
+  function flowOf(g, plan) {
+    const rules = (Array.isArray(g.rules) ? g.rules : []).filter((r) => r && typeof r === "object");
+    const members = (Array.isArray(g.members) ? g.members : []).filter((m) => typeof m === "string");
+    const sim = !rules.length, mode = typeof g.routing === "string" ? g.routing : "";
+    if (sim && Math.min(members.length, FLOW_SIM) < 2) return null;
+    const route = GROUP_ROUTE_OPTS.find(([id]) => id === mode);
+    const how = t(route ? route[1] : mode);
+    const hereOf = (s) => plan?.members?.find((m) => m.shared === s)?.here || "";
+    const nameOf = (s) => { const h = hereOf(s); return h ? memberParts(planGroup, h).mn : sharedModel(s); };
+    const labelOf = (s) => { const h = hereOf(s); return h ? memberLabel(planGroup, h) : sharedModel(s); };
+    // a model as a chip: its logo and name here, or the name it was
+    // shared by, dashed, when this magpie has none
+    const chipOf = (s, eff) => {
+      const h = hereOf(s), mc = el("span", "rt-gf-mc" + (h ? "" : " none"));
+      mc.title = h ? memberLabel(planGroup, h) : `${sharedModel(s)} · ${t("Not in your magpie")}`;
+      mc.append(h ? memberIcon(h) : icon("generic"), el("span", "mn", h ? memberParts(planGroup, h).mn : sharedModel(s)));
+      if (eff) mc.append(el("span", "eff", eff));
+      return mc;
+    };
+    const S = el("section", "rt-gf" + (sim ? " sim" : ""));
+    const stage = el("div", "rt-gf-stage");
+    const sv = (cls) => { const e = document.createElementNS(NS, "svg"); e.setAttribute("class", cls); e.setAttribute("aria-hidden", "true"); return e; };
+    const wires = sv("rt-wires"), sky = sv("rt-sky"), ag = sv("rt-gf-ag"), logo = sv("rt-bird");
+    ag.setAttribute("viewBox", "0 0 24 24");
+    ag.innerHTML = AGENT_MARK;
+    logo.setAttribute("viewBox", "0 0 44 44");
+    logo.innerHTML = '<use href="#bird"/>';
+    const match = (Array.isArray(g.match) ? g.match : []).filter((x) => typeof x === "string");
+    const src = el("div", "rt-node rt-src rt-gf-src"), who = el("small", "", match.length ? match[0] + (match.length > 1 ? " …" : "") : "");
+    src.append(ag, el("b", "", t("Your agent")), who);
+    const hub = el("div", "rt-node rt-hub"), pill = el("i", "", sim ? how : t("Rules"));
+    hub.append(logo, el("b", "", "magpie"), pill);
+    const list = el("ol", "rt-gf-rows");
+    const row = (no, lead, end) => {
+      const li = el("li");
+      li.append(el("i", "no", no), lead, el("em", "", ...(end ? [end] : [])));
+      return li;
+    };
+    const rows = [];
+    if (!sim) {
+      rules.forEach((r, i) => {
+        const intent = typeof r.intent === "string" ? r.intent.trim() : "";
+        const said = [intent ? gistOf(intent) : "", ruleText({ ...r, intent: "" })].filter(Boolean).join(" · ");
+        const use = rUses(r).filter((m) => typeof m === "string");
+        const li = row(String(i + 1), el("b", "", said || t("Any other turn")), use.length ? chipOf(use[0], typeof r.useEffort === "string" ? r.useEffort : "") : null);
+        li.append(el("small", "", ruleLine(r, labelOf)));
+        Object.assign(li.dataset, { k: !said ? "always" : intent ? "intent" : "when" });
+        Object.assign(li, { turn: said || t("Any other turn"), m: use.length ? nameOf(use[0]) : "", miss: !!use.length && !hereOf(use[0]) });
+        rows.push(li);
+      });
+      if (!rows.some((x) => x.dataset.k === "always")) {
+        const mc = el("span", "rt-gf-mc");
+        mc.append(el("span", "mn", how), el("span", "eff", t("{n} models", { n: members.length })));
+        const li = row("·", el("b", "", t("Any other turn")), mc);
+        li.dataset.k = "rest";
+        Object.assign(li, { turn: t("Any other turn"), m: how });
+        rows.push(li);
+      }
+      // a rule opens to say all of it, and is played next
+      rows.forEach((li, j) => {
+        li.tabIndex = 0;
+        li.setAttribute("role", "button");
+        li.setAttribute("aria-expanded", "false");
+        const open = () => { li.setAttribute("aria-expanded", String(li.classList.toggle("open"))); cue = j; };
+        li.onclick = open;
+        li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
+      });
+    } else {
+      for (const m of members.slice(0, FLOW_SIM)) {
+        const li = row(String(rows.length + 1), chipOf(m, ""), null);
+        const bar = el("i", "bar");
+        bar.append(el("i"));
+        li.append(bar);
+        li.m = nameOf(m);
+        li.w = Math.max(1, Number.isInteger(g.weights?.[m]) ? g.weights[m] : 1);
+        li.pick = g.pick === m;
+        rows.push(li);
+      }
+    }
+    for (const li of rows) li.append(el("span", "tag"));
+    list.append(...rows);
+    stage.append(wires, src, hub, list, sky);
+    const cap = el("p", "rt-gf-cap");
+    cap.setAttribute("aria-live", "polite");
+    S.append(stage, cap);
+
+    // what it says as it plays
+    const say = {
+      intro: sim ? t("Your agent sends each request to magpie.") : t("Your agent sends each turn to magpie. magpie checks the rules from the top, and the first that matches picks the model."),
+      rest: t("No rule matches, so “{mode}” picks from all {count} models.", { mode: how, count: members.length }),
+      newTurn: (s) => t("A new turn: {s}", { s }),
+      rule: (n) => t("Rule {n}", { n }),
+      matched: (n, m) => t("Rule {n} matches, so {m} answers. The rest of the group waits behind it in case it fails.", { n, m }),
+      missing: (n, m) => t("Rule {n} matches, but {m} isn't in your magpie yet.", { n, m }),
+      stay: (m) => t("The turn's tool round stays on {m}; the rules aren't checked again.", { m }),
+      req: (k) => t("Request {k}", { k }),
+      goes: (k, m) => t("Request {k} goes to {m}.", { k, m }),
+      limitedCap: (m) => t("{m} is rate limited. magpie passes the request on; your agent never sees the error.", { m }),
+      usedUpCap: (m) => t("{m} is used up, so the next request goes to the next model.", { m }),
+    };
+    const said = sim ? [say.intro, ...rows.flatMap((r) => [say.goes(999, r.m), say.limitedCap(r.m), say.usedUpCap(r.m)])]
+      : [say.intro, say.rest, ...rows.flatMap((r, i) => [say.newTurn(r.turn), say.matched(i + 1, r.m), say.missing(i + 1, r.m), say.stay(r.m)])];
+    const cls = !sim && typeof g.classifier === "string" && !!g.classifier && rules.some((r) => typeof r.intent === "string" && r.intent);
+    const stays = g.affinity !== "off";
+
+    // the clock: it runs while the stage is in sight
+    let clock = 0, trips = [], seen = false, cue = -1, gone = false, was = false;
+    const wSrc = document.createElementNS(NS, "path");
+    wires.append(wSrc);
+    for (const r of rows) { r.wire = document.createElementNS(NS, "path"); wires.append(r.wire); }
+    const again = (e, c) => { e.classList.remove(c); void e.offsetWidth; e.classList.add(c); };
+    const wait = (ms) => new Promise((res) => trips.push({ t0: clock, dur: ms, res }));
+    const fly = (c, p, rev, ms) => new Promise((res) => trips.push({ c, p, rev, t0: clock, dur: still() ? 0 : ms, res }));
+    function layout() {
+      const r = stage.getBoundingClientRect();
+      if (!r.width) return;
+      const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left - r.left, r: b.right - r.left, t: b.top - r.top, b: b.bottom - r.top, cx: (b.left + b.right) / 2 - r.left, cy: (b.top + b.bottom) / 2 - r.top }; };
+      for (const e of [wires, sky]) e.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`);
+      const s = box(src), h = box(hub);
+      wSrc.setAttribute("d", h.l > s.r ? `M${s.r} ${s.cy} L${h.l} ${h.cy}` : `M${s.cx} ${s.b} L${h.cx} ${h.t}`);
+      for (const x of rows) {
+        const b = box(x);
+        if (b.l > h.r) { const m = (h.r + b.l) / 2; x.wire.setAttribute("d", `M${h.r} ${h.cy} C${m} ${h.cy} ${m} ${b.cy} ${b.l} ${b.cy}`); }
+        else { const l = b.l - 12; x.wire.setAttribute("d", `M${h.cx} ${h.b} C${h.cx} ${h.b + 24} ${l} ${h.b + 2} ${l} ${h.b + 26} L${l} ${b.cy - 10} Q${l} ${b.cy} ${b.l} ${b.cy}`); }
+      }
+    }
+    function carrier(dot) {
+      if (!dot) {
+        dot = document.createElementNS(NS, "circle");
+        dot.setAttribute("r", 4.5);
+        dot.setAttribute("class", "pkt");
+        dot.setAttribute("visibility", "hidden");
+        sky.append(dot);
+      }
+      const b = document.createElementNS(NS, "g");
+      b.setAttribute("class", "rt-flier" + (still() ? " calm" : ""));
+      b.setAttribute("visibility", "hidden");
+      b.innerHTML = FLIER;
+      sky.append(b);
+      return { dot, b };
+    }
+    function off(c) {
+      const b = c.b;
+      if (!b) return;
+      c.b = null;
+      const w = still() ? 500 : 0;
+      setTimeout(() => b.classList.add("away"), w);
+      setTimeout(() => b.remove(), w + 450);
+    }
+    function pose(tr, e) {
+      const p = tr.p, L = p.getTotalLength();
+      if (!L) return;
+      const d = (tr.rev ? 1 - e : e) * L, pt = p.getPointAtLength(d), c = tr.c;
+      c.dot.setAttribute("cx", pt.x.toFixed(1));
+      c.dot.setAttribute("cy", pt.y.toFixed(1));
+      c.dot.removeAttribute("visibility");
+      const b = c.b;
+      if (!b) return;
+      const a = p.getPointAtLength(Math.max(0, d - 3)), z = p.getPointAtLength(Math.min(L, d + 3)), sg = tr.rev ? -1 : 1;
+      let vx = (z.x - a.x) * sg, vy = (z.y - a.y) * sg;
+      if (Math.abs(vx) + Math.abs(vy) < 0.01) { vx = b._vx || sg; vy = 0; }
+      b._vx = vx;
+      const aim = Math.max(-24, Math.min(24, (Math.atan2(vy, Math.abs(vx)) * 180) / Math.PI)), flip = vx < 0;
+      b._a = b._a === undefined || b._flip !== flip ? aim : b._a + (aim - b._a) * 0.2;
+      b._flip = flip;
+      b.removeAttribute("visibility");
+      b.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)}) scale(${flip ? -1 : 1} 1) rotate(${b._a.toFixed(1)})`);
+    }
+    const show = (s) => { cap.textContent = s; again(cap, "in"); };
+    // the caption keeps the height of the longest it can say at this width,
+    // so what is under it holds still while it plays
+    let fitW = -1;
+    function fit() {
+      const w = cap.offsetWidth;
+      if (!w || w === fitW) return;
+      fitW = w;
+      const z = cap.cloneNode();
+      z.removeAttribute("aria-live");
+      z.style.cssText = `position:absolute;visibility:hidden;left:0;top:0;min-height:0;width:${w}px`;
+      S.append(z);
+      let h = 0;
+      for (const s of said) { z.textContent = s; h = Math.max(h, z.getBoundingClientRect().height); }
+      z.remove();
+      cap.style.minHeight = Math.ceil(h) + "px";
+    }
+    const lit = (r) => { for (const x of rows) { x.classList.toggle("on", x === r); x.wire.classList.toggle("live", x === r); } wSrc.classList.toggle("live", !!r); };
+    const tag = (r, s) => { r.querySelector(".tag").textContent = s; r.classList.add("tagged"); setTimeout(() => r.classList.remove("tagged"), 1600); };
+    async function home(c, r) {
+      off(c);
+      again(r, "land");
+      await wait(450);
+      const d = carrier(c.dot);
+      d.dot.classList.add("back");
+      d.dot.setAttribute("r", 4);
+      await fly(d, r.wire, true, 380);
+      await fly(d, wSrc, true, 340);
+      off(d);
+      d.dot.remove();
+    }
+    async function trip(r, at) {
+      const c = carrier();
+      again(src, "tick");
+      await fly(c, wSrc, false, 420);
+      again(hub, "tick");
+      if (at) await at();
+      lit(r);
+      await fly(c, r.wire, false, 460);
+      await home(c, r);
+    }
+    const who0 = who.textContent, pill0 = pill.textContent;
+    const last = rows.findIndex((r) => r.dataset.k === "always");
+    async function turn(i) {
+      const r = rows[i], k = r.dataset.k, n = i + 1;
+      who.textContent = who0;
+      pill.textContent = pill0;
+      lit(null);
+      show(say.newTurn(r.turn));
+      await wait(900);
+      await trip(r, async () => {
+        if (k === "intent" && cls) { pill.textContent = t("Classifying…"); await wait(900); }
+        for (let j = 0; j < i && !still(); j++) { rows[j].classList.add("scan"); await wait(110); rows[j].classList.remove("scan"); }
+        pill.textContent = k === "rest" ? r.m : say.rule(n);
+        tag(r, k === "rest" ? r.m : "✓ " + say.rule(n));
+        show(k === "rest" ? say.rest : r.miss ? say.missing(n, r.m) : say.matched(n, r.m));
+      });
+      if (k !== "rest" && stays) {
+        await wait(1100);
+        who.textContent = t("Tool result");
+        pill.textContent = t("Same turn");
+        show(say.stay(r.m));
+        await trip(r);
+      }
+      await wait(1900);
+    }
+    async function byRules() {
+      show(say.intro);
+      await wait(2600);
+      for (let i = 0; !gone;) {
+        if (cue >= 0) { i = cue; cue = -1; }
+        await turn(i);
+        i = last >= 0 && i >= last ? 0 : (i + 1) % rows.length;
+      }
+    }
+    // no rules: requests spread as the routing does
+    const n = rows.length, U = [0.5, 0.2, 0.35, 0.1, 0.42], left = rows.map((_, j) => 1 - j * 0.15), used = rows.map((_, j) => U[j % U.length]);
+    const down = rows.map(() => 0), hits = rows.map(() => 0), cw = rows.map(() => 0);
+    const bars = sim && ["", "drain", "pace", "pace-drain", "usage"].includes(mode);
+    S.classList.toggle("bars", bars);
+    const bar = (j) => { const b = rows[j].querySelector(".bar > i"); if (b) b.style.transform = `scaleX(${Math.max(0, Math.min(1, mode === "usage" ? used[j] : left[j])).toFixed(3)})`; };
+    const st = (j, s) => { rows[j].querySelector("em").textContent = s || ""; };
+    const most = (a) => { let x = -1; a.forEach((v, j) => { if (!down[j] && (x < 0 || v > a[x])) x = j; }); return x < 0 ? 0 : x; };
+    let k = 0;
+    function target() {
+      if (mode === "rotate") { for (let j = 0; j < n; j++) { const x = (k + j) % n; if (!down[x]) return x; } return k % n; }
+      if (mode === "usage") return most(used.map((u) => -u));
+      if (mode === "weight") { const tot = rows.reduce((a, r) => a + r.w, 0); rows.forEach((r, j) => { cw[j] += r.w; }); const x = most(cw); cw[x] -= tot; return x; }
+      if (mode === "manual") return Math.max(0, rows.findIndex((r) => r.pick));
+      if (mode === "pace") return most(left);
+      const lim = mode === "drain" || mode === "pace-drain" ? 0.05 : mode ? -1 : 0.3;
+      const x = left.findIndex((v, j) => !down[j] && v > lim);
+      return x < 0 ? most(left) : x;
+    }
+    async function req() {
+      k++;
+      down.forEach((d, j) => { if (d && !--down[j]) { rows[j].classList.remove("rest"); rows[j].wire.classList.remove("rest"); st(j, ""); } });
+      if (bars && mode !== "usage" && Math.max(...left) < 0.2) left.forEach((_, j) => { left[j] = 1 - j * 0.15; bar(j); st(j, ""); });
+      if (mode === "usage" && Math.min(...used) > 0.85) used.forEach((_, j) => { used[j] = U[j % U.length]; bar(j); });
+      let x = target();
+      const c = carrier();
+      who.textContent = say.req(k);
+      again(src, "tick");
+      await fly(c, wSrc, false, 380);
+      again(hub, "tick");
+      for (let tries = 0; tries < n; tries++) {
+        const r = rows[x];
+        lit(r);
+        if (!tries) show(say.goes(k, r.m));
+        await fly(c, r.wire, false, 420);
+        if (mode === "order" && n > 1 && ++hits[x] % 3 === 0) {
+          again(r, "hit");
+          tag(r, t("429 · rate limited"));
+          down[x] = 3;
+          r.classList.add("rest");
+          r.wire.classList.add("rest");
+          st(x, t("rate limited"));
+          show(say.limitedCap(r.m));
+          c.dot.classList.add("back");
+          await fly(c, r.wire, true, 320);
+          c.dot.classList.remove("back");
+          lit(null);
+          await wait(700);
+          x = target();
+          continue;
+        }
+        if (mode === "usage") used[x] += 0.14;
+        else left[x] = Math.max(0, left[x] - 0.16);
+        bar(x);
+        if (left[x] <= 0.05 && (mode === "drain" || mode === "pace-drain")) { st(x, t("used up")); show(say.usedUpCap(r.m)); }
+        await home(c, r);
+        return;
+      }
+    }
+    async function bySpread() {
+      show(say.intro);
+      await wait(2200);
+      while (!gone) { await req(); await wait(still() ? 900 : 600); }
+    }
+    rows.forEach((_, j) => bar(j));
+    function step() {
+      const now = trips;
+      trips = [];
+      for (const tr of now) {
+        const e = tr.dur ? Math.min(1, (clock - tr.t0) / tr.dur) : 1;
+        if (tr.c) pose(tr, e < 0.5 ? 2 * e * e : 1 - Math.pow(-2 * e + 2, 2) / 2);
+        if (e >= 1) tr.res(); else trips.push(tr);
+      }
+    }
+    // let go: the page drew another group, or none
+    const io = new IntersectionObserver((es) => { seen = es.some((e) => e.isIntersecting); });
+    io.observe(stage);
+    const ro = new ResizeObserver(() => {
+      const w = S.clientWidth;
+      if (!w) return;
+      // set on the next frame, as byWidth does
+      requestAnimationFrame(() => { S.classList.toggle("narrow", w <= 560); layout(); fit(); });
+    });
+    ro.observe(S);
+    let prev = 0;
+    function frame(now) {
+      if (S.isConnected) was = true;
+      else if (was) { gone = true; S.dataset.gone = "1"; io.disconnect(); ro.disconnect(); return; }
+      const dt = Math.min(now - (prev || now), 50);
+      prev = now;
+      if (seen && !document.hidden) { clock += dt; step(); }
+      requestAnimationFrame(frame);
+    }
+    document.fonts?.ready.then(() => { fitW = -1; fit(); });
+    (sim ? bySpread : byRules)();
+    requestAnimationFrame(frame);
+    return S;
   }
   function galDetail(c) {
     const back = el("button", "text rt-gal-back");
@@ -8243,24 +8718,31 @@ function routingPage(part) {
     const how = el("dl", "rt-gal-how");
     const route = GROUP_ROUTE_OPTS.find(([id]) => id === (c.routing || ""));
     how.append(el("dt", "", t("Routing")), el("dd", "", t(route ? route[1] : c.routing)));
-    // its rules, each as the groups page words it, once the group is read
-    // (ApocalypseYun on X: seen only on its page before); its count until then
-    if (galRules?.length) {
-      const ol = el("ol", "rt-gal-rules");
-      for (const r of galRules) ol.append(el("li", "", ruleLine(r, sharedModel)));
-      how.append(el("dt", "", t("Rules")), el("dd", "", ol));
-    } else if (c.rules) how.append(el("dt", "", t("Rules")), el("dd", "", t(c.rules === 1 ? "1 rule" : "{n} rules", { n: c.rules })));
+    // its rules counted; once the group is read, each is played below
+    // (ApocalypseYun on X: seen only on its page before)
+    if (c.rules) how.append(el("dt", "", t("Rules")), el("dd", "", t(c.rules === 1 ? "1 rule" : "{n} rules", { n: c.rules })));
     card.append(how);
-    // its models, each as it would be here once the plan is in
-    const list = el("div", "rt-gimp-list rt-gal-models");
     const plan = galPlan?.members ? galPlan : null;
+    const flow = plan && galGroup ? galFlow(c, galGroup, plan) : null;
+    if (flow) card.append(flow);
+    // its models, each as it would be here once the plan is in; under the
+    // stage, which shows them, folded
+    const list = el("div", "rt-gimp-list rt-gal-models");
     for (const m of plan ? plan.members : (c.members || []).map((shared) => ({ shared, wait: true }))) {
       const row = el("div", "rt-gimp-m" + (m.wait ? " wait" : m.here ? "" : " out"));
       row.append(el("i", "dot"), el("code", "from", m.shared));
       if (!m.wait) row.append(el("span", "to-arrow", "→"), el("span", "to" + (m.here ? "" : " none"), m.here ? memberLabel(planGroup, m.here) : t("Not in your magpie")));
       list.append(row);
     }
-    card.append(el("div", "rt-gal-sub", t("Models")), list);
+    if (flow) {
+      const fold = el("button", "rt-gal-sub");
+      fold.type = "button";
+      fold.append(svg("M9 6l6 6-6 6", 10, 2.4), t("Models"));
+      fold.setAttribute("aria-expanded", String(galModels));
+      list.hidden = !galModels;
+      fold.onclick = () => { galModels = !galModels; fold.setAttribute("aria-expanded", String(galModels)); list.hidden = !galModels; };
+      card.append(fold, list);
+    } else card.append(el("div", "rt-gal-sub", t("Models")), list);
     if (galPlan?.err) card.append(el("div", "note", t(galPlan.err)));
     const acts = el("div", "acts");
     const go = el("button", "text primary rt-gal-import", t("Import"));
@@ -8683,9 +9165,19 @@ function routingPage(part) {
     const up = gUpdates?.[g.id];
     if (up) main.append(updateLine(g, up));
     const manual = g.routing === "manual";
+    const bars = g.decides ? [] : groupQuota(g);
     const mem = manual ? pickRow(g) : memberLine(g, shownMembers(g), true);
     main.append(mem);
-    if (!g.decides) main.append(...groupQuota(g));
+    // with the plans shown, the members a bar of their provider's already
+    // stands for are not said again (chen on Discord): the line lists the
+    // rest (planRest), and none when every member has its bar; with the
+    // plans hidden (rt-noplans) the whole line, as ever
+    const rest = !manual && planRest(g, bars);
+    if (rest) {
+      mem.classList.add("rt-gall");
+      if (rest.length) { const line = memberLine(g, rest, true); line.classList.add("rt-grest"); main.append(line); }
+    }
+    main.append(...bars);
     const saved = !g.decides && savingLine(g);
     if (saved) main.append(saved);
     const corrected = !g.decides && correctionLine(g);
@@ -8923,7 +9415,10 @@ function routingPage(part) {
     for (const id of g.members) {
       const info = g.memberInfo?.find((x) => x.id === id);
       const on = id === picked;
-      const b = el("button", "rt-pick" + (on ? " on" : "") + (info && !info.ready ? " off" : ""));
+      // a member no provider serves now stays picked till another is; it
+      // says so in words and a strike-through, not a fainter chip alone (#7337)
+      const unavailable = !!info && !info.ready;
+      const b = el("button", "rt-pick" + (on ? " on" : "") + (unavailable ? " off" : ""));
       b.type = "button";
       b.setAttribute("role", "radio");
       b.setAttribute("aria-checked", String(on));
@@ -8931,10 +9426,12 @@ function routingPage(part) {
       b.append(el("span", "dot"), memberIcon(id), el("span", "n", memberName(id)));
       const note = [memberNote(id), speedIn(g, id), freeIn(g, id) && t("free")].filter(Boolean).join(" · ");
       if (note) b.append(el("small", "", note));
-      b.title = on ? t("Every request goes to {name}", { name: memberLabel(g, id) })
-        : info?.providerOff ? offWords(info)
-        : info && !info.ready ? t("No provider serves {id} now; it is skipped", { id })
+      // a provider switched off is said by its note already
+      if (unavailable && !info.providerOff) b.append(el("small", "rt-pick-unavailable", t("no provider serves it now")));
+      const why = info?.providerOff ? offWords(info) : unavailable ? t("No provider serves {id} now; it is skipped", { id }) : "";
+      const action = on ? t("Every request goes to {name}", { name: memberLabel(g, id) })
         : t("Send every request to {name}", { name: memberLabel(g, id) });
+      b.title = [why, action].filter(Boolean).join("\n");
       b.onclick = (e) => {
         e.stopPropagation(); // the card opens the editor; this picks
         if (on) return;
@@ -9862,7 +10359,7 @@ function routingPage(part) {
         drawReview();
       }, on);
       const row = el("div", "rt-pickrow");
-      row.append(b, infoTip(t("Every other member's final answer, one that calls no tool, waits for this model to check it before the agent has it, and one it finds wrong or unfinished is answered again by it. Those answers don't stream, so it is for a group of weaker models.")));
+      row.append(b, infoTip(t("When another member ends a turn of work, three or more tool calls, with its answer, this model checks the answer before the agent has it, once a turn, and answers again itself if it finds it wrong or unfinished. Those answers don't stream, so it is for a group of weaker models.")));
       reviewBox.replaceChildren(row);
     };
     drawReview();
@@ -11072,6 +11569,11 @@ function routingPage(part) {
   const pNodes = new Map();         // "a:<agent>" / "d:<provider>" → { node, wire }
   const pPlays = new Set();         // the requests flying
   let pTrips = [], pWait = [], pRaf = 0;
+  // pAt: where each dot waits between flights, the wire its last one was
+  // on and which end: the stage laid out again (another agent or provider
+  // taking a place) puts it at that end as it is now, as the Routing
+  // page's rests do
+  const pAt = new Map(); // dot → { n, back }
   // pSeat is where a try went: its place, the provider, and the account
   // or key there
   function pSeat(r, tr) {
@@ -11124,7 +11626,7 @@ function routingPage(part) {
       n.node.style.setProperty("--agent", hueOf(id));
       n.wire.style.setProperty("--agent", hueOf(id));
       const nm = el("span", "ps-name", whoName(r));
-      if (computerOf(r)) nm.append(el("small", "", computerOf(r)));
+      if (nodeComputer(r)) nm.append(el("small", "", nodeComputer(r)));
       n.node.replaceChildren(icon(ag?.icon || "generic"), nm);
       n.node.title = [...callerLines(r), ...foldersOf(recent.filter((x) => srcOf(x) === id).slice(0, 20).reverse()).map((f) => t("Folder") + ": " + f)].join("\n");
       return n.node;
@@ -11168,6 +11670,17 @@ function routingPage(part) {
       const mx = (x1 + x2) / 2;
       n.wire.setAttribute("d", `M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`);
     }
+    for (const [dot, at] of pAt) pPut(dot, at.n, at.back ? 0 : 1);
+  }
+  // pPut puts a dot e of the way along n's wire; with no wire to be on
+  // (its place gone from the stage), it isn't drawn
+  function pPut(dot, n, e) {
+    const L = pathLength(n.wire);
+    if (!L) { dot.setAttribute("visibility", "hidden"); return; }
+    const pt = pointAt(n.wire, e * L);
+    dot.setAttribute("cx", pt.x);
+    dot.setAttribute("cy", pt.y);
+    dot.removeAttribute("visibility");
   }
   new ResizeObserver(pLayout).observe(pStage);
   // pFly carries a dot along a wire (back: from its end), lighting the wire
@@ -11176,6 +11689,7 @@ function routingPage(part) {
     n.lit++;
     if (n.wire.classList.contains("ps-out")) n.wire.style.setProperty("--agent", dot.style.getPropertyValue("--agent"));
     n.wire.classList.add("on");
+    pAt.delete(dot);
     return new Promise((res) => {
       pTrips.push({ dot, n, back, t0: performance.now(), ms, res });
       if (!pRaf) pRaf = requestAnimationFrame(pTick);
@@ -11187,14 +11701,8 @@ function routingPage(part) {
     for (const tr of pTrips) {
       const k = pShown() && !still() ? Math.min(1, Math.max(0, (ts - tr.t0) / tr.ms)) : 1;
       const e = k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
-      const L = pathLength(tr.n.wire);
-      if (L) {
-        const pt = pointAt(tr.n.wire, (tr.back ? 1 - e : e) * L);
-        tr.dot.setAttribute("cx", pt.x);
-        tr.dot.setAttribute("cy", pt.y);
-        tr.dot.removeAttribute("visibility");
-      }
-      if (k >= 1) tr.res(); else going.push(tr);
+      pPut(tr.dot, tr.n, tr.back ? 1 - e : e);
+      if (k >= 1) { pAt.set(tr.dot, tr); tr.res(); } else going.push(tr);
     }
     pTrips = going;
     if (pTrips.length) pRaf = requestAnimationFrame(pTick);
@@ -11259,6 +11767,7 @@ function routingPage(part) {
         break;
       }
     } finally {
+      pAt.delete(dot);
       dot.classList.add("gone");
       setTimeout(() => dot.remove(), 300);
       pPlays.delete(id);

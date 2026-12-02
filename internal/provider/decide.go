@@ -451,7 +451,7 @@ var cloudflareDecideModels = []catalog.Model{
 // address); or Google's Decisions API (System One's questions over an
 // input, at the Gemini API's /decisions, its key as x-goog-api-key); or
 // OpenAI's (System One's questions as predicate, choice and score ones in
-// a list, at api.openai.com's /v1/decisions, SystemOneAsDecisions).
+// a list, at /v1/decisions on OpenAI or Vercel, SystemOneAsDecisions).
 const (
 	ViaSystemOne  = "systemone"
 	ViaVercel     = "vercel"
@@ -469,10 +469,15 @@ func (p Provider) DecideVia() string {
 		return ViaSystemOne
 	}
 	base := strings.TrimRight(p.Decide, "/")
+	u, _ := url.Parse(base)
 	switch h := HostOf(base); {
 	case googleDecides(base):
 		return ViaGoogle
 	case openaiDecides(base):
+		return ViaOpenAI
+	// Vercel's OpenAI-compatible Decisions API, named as such: its bare
+	// /v1 stays the TypeSafe API it always was, a value a user may have set
+	case catalog.VercelGateway(base) && u != nil && u.Path == "/v1/decisions":
 		return ViaOpenAI
 	case strings.HasSuffix(base, "/v4/ai"):
 		return ViaVercelEval
@@ -1179,8 +1184,11 @@ func (p Provider) decideAsked(ctx context.Context) ([]catalog.Model, error) {
 // AskSystemOne sends model the smallest System One question at p's
 // decision API, and says why it wasn't answered.
 func (p Provider) AskSystemOne(ctx context.Context, model string) error {
-	// the model's own headers
+	// the model's own headers, and its own proxy (modelproxy.go)
 	ctx = WithModel(ctx, p.ID, model)
+	if ModelProxy(p.ID, model) != "" {
+		ctx = p.Via(ctx)
+	}
 	if pat, off := ModelDisabled(p.ID, model); off { // never asked (#1867)
 		return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, model, pat)
 	}

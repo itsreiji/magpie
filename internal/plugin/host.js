@@ -2322,6 +2322,9 @@ async function info(id, key, strict, limit, quiet, signal) {
       ...(typeof m.decides === "boolean" ? { decides: m.decides } : was?.decides !== undefined ? { decides: was.decides } : {}),
       // and one that searches the web by itself, asked in plain words
       ...(typeof m.searches === "boolean" ? { searches: m.searches } : was?.searches !== undefined ? { searches: was.searches } : {}),
+      // and one its upstream runs a web search tool for, offered on its
+      // Anthropic or Responses API (#1836)
+      ...(typeof m.searchTool === "boolean" ? { searchTool: m.searchTool } : was?.searchTool !== undefined ? { searchTool: was.searchTool } : {}),
       // and its own few words (tagOf), as the models hook's are
       ...(typeof m.tag === "string" ? { tag: m.tag } : was?.tag !== undefined ? { tag: was.tag } : {}),
       // and the other APIs its vendor serves it on, by their AI SDK packages
@@ -2868,6 +2871,11 @@ function rowOf(id, a, keys, stored, p, own) {
         // a model that searches the web by itself, asked in plain
         // words, which magpie may search with for other models
         searches: m.searches === true,
+        // a model its upstream runs the web search tool a client offers
+        // for, on its Anthropic or Responses API, where the provider's
+        // other models don't (Command Code's, #1836): searches below
+        // the provider, model by model
+        searchTool: m.searchTool === true,
         // its own few words, drawn by its load badge ("" for none)
         tag: tagOf(m.tag),
         // the other APIs its vendor serves it on besides npm's, by their AI
@@ -3527,19 +3535,29 @@ async function load({ provider, account, proxy }) {
 //   }
 // Run in the account's scope, a token it renews is saved to that account.
 // A caller that gave up (signal) is what the hook is handed as its own
-// options, so a vendor read that supports stopping stops (#4678).
-async function usage({ provider, account, proxy }, signal) {
-  return via.run(proxy ?? "", () => usageOf(provider, account, signal))
+// options, so a vendor read that supports stopping stops (#4678). printOnly
+// goes to the hook in the same options: magpie asks so for the one reading
+// of agy's usage the user asked for, which agy-cli then makes with
+// `agy -p /usage` alone (plugins#1824).
+async function usage({ provider, account, proxy, printOnly }, signal) {
+  return via.run(proxy ?? "", () => usageOf(provider, account, signal, printOnly === true))
 }
 
-async function usageOf(provider, account, signal) {
+// usageOptions are the options a usage hook is handed: none when there
+// is nothing to say, as before either was
+function usageOptions(signal, printOnly) {
+  if (signal === undefined && !printOnly) return undefined
+  return printOnly ? { ...(signal === undefined ? {} : { signal }), printOnly: true } : { signal }
+}
+
+async function usageOf(provider, account, signal, printOnly = false) {
   const a = auths().get(provider)?.auth
   if (typeof a?.usage !== "function") throw new Error(`${provider}'s plugin doesn't tell its usage`)
   const key = accountKey(provider, account)
   if (!readAuth()[key]) throw new Error("not signed in")
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), signal === undefined ? undefined : { signal }))) ?? {}
+  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), usageOptions(signal, printOnly)))) ?? {}
   const when = (v) => {
     if (v === undefined || v === null || v === "") return ""
     const d = new Date(typeof v === "number" && v < 1e11 ? v * 1000 : v)

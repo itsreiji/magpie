@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -248,6 +249,17 @@ var others = []*Agent{
 	// <gateway>/agent/infinitary/v1, as memory is by its token. Its icon is
 	// the app's own packaging/build/icon.png at 64px, inside an SVG (#8465).
 	{ID: "infinitary", Name: "Infinitary", Icon: "infinitary-color"},
+	// Proval (seoes/proval) is a code-review server the user points at a
+	// model provider in its own web dashboard, kept in its database, so
+	// there is no config magpie can write. Its model calls go out with the
+	// User-Agent "Proval" and nothing after it (apps/api/src/agent/llm/
+	// sender.ts, createLLMFetch), which is its id, matched whole as a name,
+	// so it needs no UA prefix that a longer name could start with. Its
+	// model list goes out as the OpenAI SDK's own ("OpenAI/JS 4.x"), which
+	// only the key magpie-proval names. The icon is Proval's own mark,
+	// packages/asset/mark.svg, its corners rounded as its dashboard draws it
+	// (Norcleeh on Discord).
+	{ID: "proval", Name: "Proval", Icon: "proval-color"},
 	// Magpie Memory reading conversations into memories: its requests are
 	// made as memdistill.Agent, by its token and never a User-Agent, and
 	// drawn with the brain the Library's Memory tab has (the owner, 11-12)
@@ -810,6 +822,7 @@ func magpieProviderJSONOn(shape, catalog, gw, api string) any {
 		if ms == nil {
 			ms = []map[string]any{}
 		}
+		// a type the user set in place of openai stays (protocolKept)
 		return map[string]any{"type": "openai", "name": "magpie", "base_url": gw + "/v1", "api_key": keyAt(gw), "models": ms}
 	case "pi":
 		return piProviderOn(catalog, models, gw, "")
@@ -1778,15 +1791,8 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	if id == "pi" {
 		telemetry = piTelemetry(at, path)
 	}
-	// pi-subagents' model, Pi's only (pi_subagents.go): on one of magpie's,
-	// providers.magpie stays while the main model leaves it
-	subOnMagpie := func() bool {
-		if id != "pi" {
-			return false
-		}
-		v, _ := get(piSubagentKey)
-		return piOnMagpie(v)
-	}
+	// pi-subagents' model, Pi's only (pi_subagents.go): one of magpie's
+	// brings providers.magpie into models.json as the main model does
 	options := func(cur string) []Option {
 		return withVia(ownOptionsFrom(piRegistry(id), auth, cur), id, magpieID+"/")
 	}
@@ -1794,6 +1800,26 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 		Telemetry: telemetry,
 		ID:        id, Name: name, Icon: id, Bin: id, Dir: dir, Path: path, Spelled: prefixed,
 		Restore: before.restore,
+		// providers.magpie outlives the model fields that brought it in, for
+		// sessions started with --model magpie/... (#8392): while it is
+		// there the agent stays connected, its catalog kept current by Sync,
+		// and Disconnect takes it out
+		Joined: func() bool {
+			_, has := edit.GetJSON(modelsPath, "providers."+magpieID)
+			return has
+		},
+		Unwire: func() error {
+			if _, has := edit.GetJSON(modelsPath, "providers."+magpieID); !has {
+				return extension()
+			}
+			main := pairGet(get, "defaultProvider", "defaultModel")()
+			sub, _ := get(piSubagentKey)
+			log.Printf("%s: taking providers.%s out of %s (model %s, subagents %s)", name, magpieID, modelsPath, orDefault(main), orDefault(sub))
+			if err := edit.DelJSON(modelsPath, "providers."+magpieID); err != nil {
+				return err
+			}
+			return extension()
+		},
 		Check: func() string {
 			if p, _ := get("defaultProvider"); p != magpieID {
 				return ""
@@ -1841,13 +1867,9 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 						if err := edit.DelJSON(path, "defaultProvider", "defaultModel"); err != nil {
 							return err
 						}
-						// the subagents still on one of magpie's keep its
-						// provider (pi_subagents.go)
-						if !subOnMagpie() {
-							if err := edit.DelJSON(modelsPath, "providers."+magpieID); err != nil {
-								return err
-							}
-						}
+						// providers.magpie stays, for sessions started
+						// with --model magpie/... (#8392); Disconnect
+						// takes it out (Unwire)
 						if err := extension(); err != nil {
 							return err
 						}
@@ -1914,8 +1936,9 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 	}
 	if id == "pi" {
 		// the model pi-subagents runs subagents on (pi_subagents.go): one of
-		// magpie's needs providers.magpie, as the main model's does, which
-		// goes again with the last of them
+		// magpie's needs providers.magpie, as the main model's does; changing
+		// fields keeps the catalog for explicit launches, and Unwire removes
+		// it on Disconnect
 		writeSub := func() error {
 			if _, has := edit.GetJSON(modelsPath, "providers."+magpieID); !has && !viaExt() {
 				if p, _ := get("defaultProvider"); p != magpieID {
@@ -1924,16 +1947,7 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			}
 			return writeMagpie()
 		}
-		dropSub := func() error {
-			if p, _ := get("defaultProvider"); p == magpieID {
-				return nil
-			}
-			if err := edit.DelJSON(modelsPath, "providers."+magpieID); err != nil {
-				return err
-			}
-			return extension()
-		}
-		a.Fields = append(a.Fields, piSubagentField(at, id, dir, path, writeSub, dropSub, options))
+		a.Fields = append(a.Fields, piSubagentField(at, id, dir, path, writeSub, options))
 		// and the level it runs them at, whatever model they are on
 		a.Fields = append(a.Fields, piSubagentEffortField(at, id, dir, path))
 		// the protocol it asks magpie's models on (pi_protocol.go)
@@ -2285,7 +2299,9 @@ func crushIn(at place) *Agent {
 // crushAt is Crush with its config at path and its data file at data,
 // reaching the gateway as at does.
 func crushAt(at place, path, data string) *Agent {
-	provider := theirsKept(path, "providers."+magpieID, func() any { return magpieProviderJSONAt("crush", "crush", at.gw()) }, "models")
+	// a type the user set for magpie's provider is theirs (protocolKept)
+	provider := theirsKept(path, "providers."+magpieID, protocolKept(path, "providers."+magpieID, "type", crushServed,
+		func() any { return magpieProviderJSONAt("crush", "crush", at.gw()) }), "models")
 	get := func(k string) (string, bool) { return edit.GetJSON(path, k) }
 	set := func(kvs ...edit.KV) error { return edit.SetJSON(path, kvs...) }
 	pick := func(k string) (string, bool) {

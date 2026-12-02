@@ -343,6 +343,11 @@ func rtkUpgrader(bin string) []string {
 	dir := filepath.Dir(bin)
 	wingetUp := []string{"winget", "upgrade", "--id", "rtk-ai.rtk", "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"}
 	switch {
+	// Scoop's: its shim is an exe of its own, not a link, so EvalSymlinks
+	// leaves it in place, and replacing it with rtk's release would leave
+	// Scoop's package behind (#6763). The user updates it with Scoop
+	case rtkOnWindows && (rtkManagedWindows(bin) || rtkManagedWindows(real)):
+		return nil
 	case strings.Contains(slash, "/Cellar/rtk/") || strings.Contains(slash, "/.linuxbrew/"):
 		if have("brew") {
 			return []string{"brew", "upgrade", "rtk"}
@@ -402,6 +407,26 @@ func rtkUpgrader(bin string) []string {
 		return []string{rtkWindowsRelease, bin}
 	}
 	return nil
+}
+
+// rtkManagedWindows says whether the rtk.exe at bin is Scoop's: a shim with
+// its .shim beside it, or the exe in Scoop's apps\rtk package folder with
+// the scoop-install.json Scoop writes there (install.json before Scoop
+// renamed it, lib/manifest.ps1). A marker that can't be read counts as
+// Scoop's, so the file is left alone.
+func rtkManagedWindows(bin string) bool {
+	if _, err := os.Lstat(strings.TrimSuffix(bin, filepath.Ext(bin)) + ".shim"); !os.IsNotExist(err) {
+		return true
+	}
+	if !strings.Contains(strings.ToLower(filepath.ToSlash(bin)), "/apps/rtk/") {
+		return false
+	}
+	for _, name := range []string{"scoop-install.json", "install.json"} {
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(bin), name)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
 }
 
 // rtkCargoCmd is how cargo upgrades rtk, as a terminal would run it.
@@ -762,7 +787,8 @@ func UpgradeRTK() (*RTKView, error) {
 		}
 		return nil, fmt.Errorf("magpie can't tell how the rtk at %s was installed — update it the way you installed it", bin)
 	}
-	before := rtkVersion()
+	before := ""
+	installed := ""
 	none := false
 	if c[0] == rtkWindowsRelease {
 		// no package manager and no installer to run: magpie downloads
@@ -774,7 +800,9 @@ func UpgradeRTK() (*RTKView, error) {
 		if err := installRTKWindowsRelease(version, c[1]); err != nil {
 			return nil, err
 		}
+		installed = version
 	} else {
+		before = rtkVersion()
 		var env []string
 		if c[0] == "sh" {
 			env = []string{"RTK_INSTALL_DIR=" + c[3]}
@@ -800,7 +828,7 @@ func UpgradeRTK() (*RTKView, error) {
 			}
 		}
 	}
-	v := ReadRTK()
+	v := readRTK(installed)
 	// an upgrade through a package manager leaves it with the newest it
 	// has; the release path above has no package manager to record for
 	rtkChannelHas(c, v.Version)
