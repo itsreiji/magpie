@@ -91,7 +91,23 @@ func agentOf(r *http.Request) string {
 		// omp in Claude Code's headers (claude_clones.go)
 		return a
 	}
+	if codexScoped(ua) {
+		// a User-Agent of one of Codex's own names that usage.AgentOf,
+		// which reads a name up to its first "/", can't tell: the
+		// official ACP adapter's npm name, @agentclientprotocol/codex-acp,
+		// was counted as "@agentclientprotocol" (GokoShiki on Discord).
+		// By the User-Agent alone, as before: another magpie's (magpie/…)
+		// passes Codex's originator on and stays magpie's
+		return "codex"
+	}
 	return usage.AgentOf(ua)
+}
+
+// codexScoped is whether ua begins with one of codexNames that holds a
+// "/" (a scoped npm name), which usage.AgentOf can't read whole.
+func codexScoped(ua string) bool {
+	ua = strings.ToLower(strings.TrimSpace(ua))
+	return slices.ContainsFunc(codexNames, func(n string) bool { return strings.Contains(n, "/") && strings.HasPrefix(ua, n) })
 }
 
 // claudeCodeInside is whether r is Claude Code's own request (its
@@ -2328,6 +2344,9 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 			data = append(data, m)
 		}
 	}
+	// a caller the gateway is shared with is told each in the fields
+	// clients read alone (models_told.go)
+	toldModels(r, data...)
 	// the names the calling key gives models, where the models were
 	aliasNames(r, data)
 	// ?format=text: the ids one a line, to paste into a client that takes
@@ -2361,13 +2380,16 @@ func (s *Server) model(w http.ResponseWriter, r *http.Request) {
 			if agentOf(r) == ScienceID {
 				// by the alias it asked by, which it keeps what it reads
 				// under
-				writeJSON(w, 200, scienceObject(e, provider.LabelsFor(ScienceID, []provider.Entry{e})[0]))
+				o := scienceObject(e, provider.LabelsFor(ScienceID, []provider.Entry{e})[0])
+				toldModels(r, o)
+				writeJSON(w, 200, o)
 				return
 			}
 			o := pricedModelObject(r, e)
 			if name, ok := access.Caller(r.Context()).AliasOf(e.ID); ok {
 				o["id"] = name
 			}
+			toldModels(r, o)
 			writeJSON(w, 200, o)
 			return
 		}
@@ -2375,7 +2397,9 @@ func (s *Server) model(w http.ResponseWriter, r *http.Request) {
 	// by its bare id, as the list gives it with that setting on
 	if provider.BareModelIDs() {
 		if e, ok := provider.BareEntry(shown, id); ok {
-			writeJSON(w, 200, pricedModelObject(r, e))
+			o := pricedModelObject(r, e)
+			toldModels(r, o)
+			writeJSON(w, 200, o)
 			return
 		}
 	}
@@ -7401,8 +7425,18 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// a Mistral Vibe key's completion said to be Vibe's, as Vibe sends it,
 	// so it is billed to the Vibe month (mistral_vibe.go); after the user's
 	// own fields, whose metadata it joins
-	body = p.VibeAttributed(ctx, base+path, body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, nil)
+	target := base + path
+	// one of Zen's free models an OpenCode Go key lists is asked at Zen's
+	// free tier, signed with the public key, as OpenCode asks it, never at
+	// Go, which doesn't serve it (opencode_go_zen.go)
+	signer := p
+	if zenFree && to != provider.Gemini && p.ZenFreeOnGo(topGet(body, "model").String()) {
+		if u := provider.ZenFreeOnGoURL(target, to); u != "" {
+			target, signer = u, p.ZenFreeSigner()
+		}
+	}
+	body = p.VibeAttributed(ctx, target, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -7476,6 +7510,21 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		}
 		if codexNamed(in) {
 			provider.SawClient(provider.ClientCodex, seen)
+		}
+	}
+	if p.IsRemoteMagpie() && codexTurnHeaders(in) {
+		// to another magpie, what Codex says of the turn goes on as it
+		// sent it (codexHeader), the session, window and turn metadata,
+		// as it would had Codex asked that magpie itself: a Codex an app
+		// runs under the app's own name (an ACP client's clientInfo, a
+		// host's) is known there by them alone, and its Codex account
+		// gets them (GokoShiki on Discord). Never a key or sign-in; the
+		// Lite marker only where the body stays Lite
+		lite := liteKept(p, to, fromCodex(in), modelOf(body))
+		for k, vs := range in {
+			if codexHeader(k) && (lite || !strings.EqualFold(k, liteHeader)) {
+				req.Header[k] = slices.Clone(vs)
+			}
 		}
 	}
 	if p.Account == nil && biliProxied(req.URL.Path) {
@@ -7559,7 +7608,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		passOnUA(req, ua)
 		markSearching(ctx, req)
 	}
-	if err := p.Sign(ctx, req, to, body); err != nil {
+	if err := signer.Sign(ctx, req, to, body); err != nil {
 		return nil, err
 	}
 	// the turn's routing goes on to the account that was given it, as
@@ -7571,6 +7620,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	if v := codexTurnStateOf(in, turnAcct, turnOf); v != "" {
 		req.Header.Set("X-Codex-Turn-State", v)
 	}
+	// and the backend's load-balancer pin and Cloudflare cookies the
+	// account's replies set, as Codex's jar sends them (codex_cookies.go)
+	sendCodexCookies(req, turnAcct)
 	// a sign-in its vendor revoked isn't sent again: the next member is
 	// asked, and the agent told to sign in again (#1793)
 	if why, ok := provider.RevokedSignIn(p.Account, req); ok {
@@ -7666,6 +7718,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// what a Codex account's reply says it has used, for its cap (#1295)
 	heardCodexLimits(p, res)
 	heardCodexTurnState(turnAcct, turnOf, res)
+	heardCodexCookies(turnAcct, req, res)
 	// and a Copilot account's sealed reasoning, kept by its tool calls
 	heardCopilotOpaque(p, to, body, res)
 	noteSignIn(ctx, p.Account, req, res)
@@ -7717,9 +7770,9 @@ func claudeCodeHeader(k string) bool {
 }
 
 // fromCodex is a request Codex sent — its CLI, exec, the IDE extension,
-// desktop app or ACP adapter — by the User-Agent (codex_cli_rs/0.159.2
+// desktop app or an ACP adapter — by the User-Agent (codex_cli_rs/0.159.2
 // (Mac OS 26.6.0; arm64) kitty, Codex Desktop/0.162.3 …) or the originator it gives
-// (codex_cli_rs, codex_exec, codex_vscode, Codex Desktop, acp-extension-codex).
+// (codex_cli_rs, codex_exec, codex_vscode, Codex Desktop, codexNames).
 // VS Code's Agents window runs `codex app-server` under the name
 // vscode_agent_host, which Codex sends as both: those are Codex's turns
 // too, though they are counted under VS Code (agent.vscodeAgentHostUA).
@@ -7734,14 +7787,25 @@ func fromCodex(in http.Header) bool {
 // own names, not an app's that runs it: only those are Codex's shape for
 // a test asked as Codex (provider.SawClient).
 func codexNamed(in http.Header) bool {
-	for _, v := range []string{in.Get("User-Agent"), in.Get("originator")} {
-		v = strings.ToLower(v)
-		if strings.HasPrefix(v, "codex") || strings.HasPrefix(v, "acp-extension-codex") {
-			return true
-		}
-	}
-	return false
+	return codexName(in.Get("User-Agent")) || codexName(in.Get("originator"))
 }
+
+// codexName is whether v, a User-Agent or originator, begins with one of
+// codexNames.
+func codexName(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	return slices.ContainsFunc(codexNames, func(n string) bool { return strings.HasPrefix(v, n) })
+}
+
+// codexNames are the names, lower-cased, Codex's requests begin their
+// User-Agent and originator with: its own (codex_cli_rs, codex_exec,
+// codex-tui, Codex Desktop…), and the ACP adapters', whose default client
+// name `codex app-server` takes for both (set_default_originator):
+// Zed's acp-extension-codex, and the official
+// @agentclientprotocol/codex-acp ("@agentclientprotocol/codex-acp/0.172.0
+// (Mac OS 26.2.0; arm64) unknown (@agentclientprotocol/codex-acp;
+// 2.12.1)"), whose turns went as no Codex's (GokoShiki on Discord).
+var codexNames = []string{"codex", "acp-extension-codex", "@agentclientprotocol/codex-acp"}
 
 // hostedCodex is a Codex an app runs under the app's own name and that
 // name only Codex is run under: VS Code's agent host (its codexAgent.ts
