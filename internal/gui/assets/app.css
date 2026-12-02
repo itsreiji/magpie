@@ -3802,6 +3802,11 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .signing .n { font-weight: calc(500 + var(--ui-shift, 0)); }
 .signing .s { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
 .signing > .text { margin: -3px 0; }
+/* more than two choices (Sign in on another computer… among them): the
+   buttons go on a row of their own under the words, at its end */
+.signing.choose { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+.signing.choose .tt { flex-basis: calc(100% - 40px); }
+.signing.choose > .text { margin: 0; max-width: 100%; white-space: normal; height: auto; min-height: 26px; line-height: 1.3; }
 .signing .acts { display: flex; flex-wrap: wrap; gap: 2px; margin: 2px 0 0 -4px; min-width: 0; }
 .signing .acts .link { color: var(--fg-2); }
 /* the proxy the sign-in goes through (#1663): a long address ends in an
@@ -5296,6 +5301,13 @@ body.window.mac .modal-grip { top: calc(-1 * var(--grip-h)); }
 .modal .editor.framed > .ebody {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   display: grid; grid-template-columns: inherit; gap: 10px 14px; align-items: first baseline; padding: 14px 18px;
+  /* each row at least as tall as what it holds, so a body taller than the
+     dialog scrolls: a box that scrolls or clips itself (Sync's preview's
+     list of changes, a provider's panel) has no least height of its own,
+     so a short window gave its row less than it drew and it lay over the
+     rows round it (doodlehuang on X at ~596px; #7570 and #735 were the
+     same, fixed in their own editors) */
+  grid-auto-rows: minmax(min-content, auto);
 }
 .modal .editor.framed > .ehead, .modal .editor.framed > .bar { flex: none; min-height: 48px; margin: 0; padding: 0 18px; }
 .modal .editor.framed > .ehead { border-bottom: 1px solid var(--line-2); }
