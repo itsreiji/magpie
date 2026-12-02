@@ -11,6 +11,15 @@ package proc
 #include <stdlib.h>
 #include <sys/types.h>
 
+// macOS 26 adds the POSIX spelling and deprecates the older _np name. Resolve
+// at runtime so binaries built with a new SDK still run on older macOS releases.
+static int magpie_spawn_addchdir(posix_spawn_file_actions_t *fa, const char *dir) {
+	typedef int (*addchdir_fn)(posix_spawn_file_actions_t *, const char *);
+	addchdir_fn addchdir = (addchdir_fn)dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addchdir");
+	if (addchdir == NULL) addchdir = (addchdir_fn)dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addchdir_np");
+	return addchdir == NULL ? ENOTSUP : addchdir(fa, dir);
+}
+
 // responsibility_spawnattrs_setdisclaim (libSystem, macOS 10.14 on) has
 // the child answer for itself to TCC; looked up, as it has no header.
 static int magpie_spawn_own(const char *path, char *const argv[], char *const envp[], const char *dir, int out, pid_t *pid) {
@@ -32,7 +41,14 @@ static int magpie_spawn_own(const char *path, char *const argv[], char *const en
 	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
 	posix_spawn_file_actions_adddup2(&fa, out, 1);
 	posix_spawn_file_actions_adddup2(&fa, out, 2);
-	if (dir != NULL) posix_spawn_file_actions_addchdir_np(&fa, dir);
+	if (dir != NULL) {
+		err = magpie_spawn_addchdir(&fa, dir);
+		if (err != 0) {
+			posix_spawn_file_actions_destroy(&fa);
+			posix_spawnattr_destroy(&attr);
+			return err;
+		}
+	}
 	err = posix_spawn(pid, path, &fa, &attr, argv, envp);
 	posix_spawn_file_actions_destroy(&fa);
 	posix_spawnattr_destroy(&attr);
