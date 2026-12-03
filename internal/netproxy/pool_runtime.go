@@ -300,6 +300,12 @@ var (
 // ProbePoolLeaf performs a single reachability check for a leaf pool without
 // sending provider credentials.
 func ProbePoolLeaf(ctx context.Context, p settings.ProxyPool) (int, time.Duration, error) {
+	return ProbePoolLeafWithClient(ctx, p, nil)
+}
+
+// ProbePoolLeafWithClient performs a single reachability check for a leaf pool
+// without sending provider credentials, using client for relay probes when non-nil.
+func ProbePoolLeafWithClient(ctx context.Context, p settings.ProxyPool, client *http.Client) (int, time.Duration, error) {
 	if p.Kind != "http" {
 		if strings.TrimSpace(p.Token) == "" {
 			return 0, 0, errors.New("relay token is missing")
@@ -314,8 +320,11 @@ func ProbePoolLeaf(ctx context.Context, p settings.ProxyPool) (int, time.Duratio
 			req.Header.Set("X-Magpie-Relay-Token", p.Token)
 		}
 		req.Header.Set("User-Agent", "Magpie-ProxyPool/1")
+		if client == nil {
+			client = relayProbeClient
+		}
 		start := time.Now()
-		resp, err := relayProbeClient.Do(req)
+		resp, err := client.Do(req)
 		latency := time.Since(start)
 		if err != nil {
 			return 0, latency, fmt.Errorf("relay health request failed: %s", sanitizePoolRuntimeError(err.Error()))

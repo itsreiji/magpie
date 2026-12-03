@@ -55,10 +55,15 @@ func TestDeployedNodeRelayPinsDNSAndNeverFollowsRedirects(t *testing.T) {
 		"dns.lookup(host, { all: true", "records.some(x => !publicIP(x.address))",
 		"servername: target.hostname", "upstream redirects are not followed",
 		"target.origin !== origin", "x-forwarded-for", "proxy-authorization",
+		"x-magpie-relay-error", "!== 304",
+		"x-real-ip", "via", "cdn-loop", "true-client-ip", "cf-", "x-vercel-",
 	} {
 		if !strings.Contains(nodeRelay, requirement) {
 			t.Errorf("deployed relay source omits %q", requirement)
 		}
+	}
+	if got := strings.Count(nodeRelay, "x-magpie-relay-error"); got < 3 {
+		t.Errorf("deployed relay x-magpie-relay-error occurrences = %d, want at least 3 (relayError, buffered 413, buffered 502)", got)
 	}
 }
 

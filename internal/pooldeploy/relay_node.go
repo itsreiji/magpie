@@ -10,17 +10,17 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 const { pipeline } = require("node:stream");
 const blocked = new net.BlockList();
-for (const n of ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.0.0.0/24","192.0.2.0/24","192.88.99.0/24","192.168.0.0/16","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","224.0.0.0/4","240.0.0.0/4"]) blocked.addSubnet(n,"ipv4");
-for (const n of ["::/128","::1/128","::ffff:0:0/96","64:ff9b::/96","100::/64","2001::/23","2001:db8::/32","2002::/16","3fff::/20","5f00::/16","fc00::/7","fe80::/10","ff00::/8"]) blocked.addSubnet(n,"ipv6");
-function publicIP(ip) { return (net.isIP(ip) === 4 || net.isIP(ip) === 6) && !blocked.check(ip, net.isIP(ip) === 4 ? "ipv4" : "ipv6"); }
+for (const n of ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.0.0.0/24","192.0.2.0/24","192.88.99.0/24","192.168.0.0/16","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","224.0.0.0/4","240.0.0.0/4"]) { const [a, p] = n.split("/"); blocked.addSubnet(a, Number(p), "ipv4"); }
+for (const n of ["::/128","::1/128","64:ff9b::/96","100::/64","2001::/23","2001:db8::/32","2002::/16","3fff::/20","5f00::/16","fc00::/7","fe80::/10","ff00::/8"]) { const [a, p] = n.split("/"); blocked.addSubnet(a, Number(p), "ipv6"); }
+function publicIP(ip) { const v = net.isIP(ip); if (v !== 4 && v !== 6) return false; if (v === 6 && String(ip).toLowerCase().startsWith("::ffff:")) return false; return !blocked.check(ip, v === 4 ? "ipv4" : "ipv6"); }
 function cleanHeaders(input) {
   const out = {};
   const connection = String(input.connection || "").toLowerCase().split(",").map(x => x.trim());
-  const deny = new Set(["host","connection","keep-alive","proxy-authenticate","proxy-authorization","proxy-connection","te","trailer","transfer-encoding","upgrade","forwarded","x-forwarded-for","x-forwarded-host","x-forwarded-proto","x-relay-target","x-relay-path","x-magpie-relay-token"]);
+  const deny = new Set(["host","connection","keep-alive","proxy-authenticate","proxy-authorization","proxy-connection","te","trailer","transfer-encoding","upgrade","forwarded","x-forwarded-for","x-forwarded-host","x-forwarded-proto","x-real-ip","via","cdn-loop","true-client-ip","x-relay-target","x-relay-path","x-magpie-relay-token"]);
   for (const x of connection) if (x) deny.add(x);
   for (const [raw, value] of Object.entries(input)) {
     const key = raw.toLowerCase();
-    if (deny.has(key) || key.startsWith("x-relay-") || key.startsWith("x-magpie-relay-") || key.startsWith("x-forwarded-") || key.startsWith("proxy-")) continue;
+    if (deny.has(key) || key.startsWith("x-relay-") || key.startsWith("x-magpie-relay-") || key.startsWith("x-forwarded-") || key.startsWith("proxy-") || key.startsWith("cf-") || key.startsWith("x-vercel-")) continue;
     out[key] = value;
   }
   return out;
@@ -49,7 +49,7 @@ function originTarget(raw, path, allow) {
 }
 function relayError(res, status, message) {
   if (res.headersSent) return res.destroy();
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-magpie-relay-error": "1" });
   res.end(JSON.stringify({ error: message }));
 }
 exports.stream = async function(req, res, token, allowedOrigins) {
@@ -64,7 +64,7 @@ exports.stream = async function(req, res, token, allowedOrigins) {
   const headers = cleanHeaders(req.headers);
   headers.host = target.host;
   const upstream = https.request({ protocol: "https:", hostname: target.hostname, port: target.port || 443, method: req.method, path: target.pathname + target.search, headers, lookup: pinnedLookup, servername: target.hostname, rejectUnauthorized: true, timeout: 300000 }, response => {
-    if (response.statusCode >= 300 && response.statusCode < 400) { response.resume(); return relayError(res, 502, "upstream redirects are not followed by the relay"); }
+    if (response.statusCode >= 300 && response.statusCode < 400 && response.statusCode !== 304) { response.resume(); return relayError(res, 502, "upstream redirects are not followed by the relay"); }
     const out = cleanHeaders(response.headers);
     res.writeHead(response.statusCode || 502, out);
     pipeline(response, res, error => { if (error) res.destroy(); });
@@ -79,7 +79,7 @@ exports.stream = async function(req, res, token, allowedOrigins) {
 exports.buffered = async function(event, token, allowedOrigins) {
   const headers = Object.fromEntries(Object.entries(event.headers || {}).map(([k,v]) => [k.toLowerCase(), v]));
   const payload = event.isBase64Encoded ? Buffer.from(event.body || "", "base64") : Buffer.from(event.body || "");
-  if (payload.length > 6 * 1024 * 1024) return { statusCode: 413, headers: {"content-type":"application/json"}, body: JSON.stringify({error:"request body too large"}) };
+  if (payload.length > 6 * 1024 * 1024) return { statusCode: 413, headers: {"content-type":"application/json","x-magpie-relay-error":"1"}, body: JSON.stringify({error:"request body too large"}) };
   const req = new (require("node:stream").PassThrough)();
   req.method = event.httpMethod;
   req.headers = headers;
@@ -91,7 +91,7 @@ exports.buffered = async function(event, token, allowedOrigins) {
     const chunks = []; let size = 0;
     res.on("data", chunk => { size += chunk.length; if (size > 8 * 1024 * 1024) { res.destroy(); return; } chunks.push(chunk); });
     res.on("end", () => resolve({ statusCode, headers: responseHeaders, body: Buffer.concat(chunks).toString("base64"), isBase64Encoded: true }));
-    res.on("error", () => resolve({ statusCode: 502, headers: {"content-type":"application/json"}, body: JSON.stringify({error:"upstream response too large"}) }));
+    res.on("error", () => resolve({ statusCode: 502, headers: {"content-type":"application/json","x-magpie-relay-error":"1"}, body: JSON.stringify({error:"upstream response too large"}) }));
   });
   void exports.stream(req, res, token, allowedOrigins);
   req.end(payload);

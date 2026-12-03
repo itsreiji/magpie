@@ -31,12 +31,13 @@ function safeEqual(a, b) {
 function resolveRelayTarget(target, relayPath) {
   let targetUrl;
   try { targetUrl = new URL(target); } catch { return { ok: false, status: 400, reason: "invalid x-relay-target" }; }
-  if (typeof relayPath !== "string" || relayPath.indexOf("@") !== -1 || relayPath.indexOf("\\") !== -1 || relayPath.charAt(0) !== "/") {
+  if (typeof relayPath !== "string" || relayPath.indexOf("@") !== -1 || relayPath.indexOf("\\") !== -1 || relayPath.charAt(0) !== "/" || relayPath.startsWith("//") || /[\u0000-\u001f\u007f#]/.test(relayPath)) {
     return { ok: false, status: 403, reason: "forbidden x-relay-path" };
   }
+  const basePath = targetUrl.pathname.replace(/\/+$/, "");
   let finalUrl;
-  try { finalUrl = new URL(relayPath, targetUrl); } catch { return { ok: false, status: 403, reason: "forbidden x-relay-path" }; }
-  if (finalUrl.hostname !== targetUrl.hostname || finalUrl.protocol !== targetUrl.protocol || finalUrl.port !== targetUrl.port || finalUrl.username || finalUrl.password) {
+  try { finalUrl = new URL((basePath + relayPath) || "/", targetUrl.origin); } catch { return { ok: false, status: 403, reason: "forbidden x-relay-path" }; }
+  if (finalUrl.origin !== targetUrl.origin || finalUrl.hostname !== targetUrl.hostname || finalUrl.protocol !== targetUrl.protocol || finalUrl.port !== targetUrl.port || finalUrl.username || finalUrl.password) {
     return { ok: false, status: 403, reason: "forbidden x-relay-path (host mismatch)" };
   }
   return { ok: true, url: finalUrl.toString() };
@@ -48,10 +49,96 @@ function isPrivateHostname(hostname) {
   if (!h || h === "localhost" || h === "0.0.0.0" || h === "127.0.0.1" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.startsWith("::")) return true;
   const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (v4) {
-    const a = Number(v4[1]), b = Number(v4[2]);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
+    const a = Number(v4[1]), b = Number(v4[2]), c = Number(v4[3]), d = Number(v4[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    return (
+      a === 0 ||
+      a === 10 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && c === 0) ||
+      (a === 192 && b === 0 && c === 2) ||
+      (a === 192 && b === 88 && c === 99) ||
+      (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
+      a >= 224
+    );
   }
-  return Boolean(h.includes(":") && (h.startsWith("fc") || h.startsWith("fd") || /^fe[89ab]/.test(h)));
+  if (h.includes(":")) {
+    return (
+      h === "::" ||
+      h === "::1" ||
+      h.startsWith("::ffff:") ||
+      h.startsWith("64:ff9b:") ||
+      h.startsWith("100::") ||
+      h.startsWith("0100::") ||
+      h.startsWith("2001::") ||
+      h.startsWith("2001:db8:") ||
+      h.startsWith("2001:0db8:") ||
+      /^2001:0?[01][0-9a-f]{2}:/.test(h) ||
+      /^2001:0{0,2}[0-9a-f]{1,2}:/.test(h) ||
+      h.startsWith("2002:") ||
+      h.startsWith("fc") ||
+      h.startsWith("fd") ||
+      /^fe[89ab]/.test(h) ||
+      h.startsWith("ff")
+    );
+  }
+  return false;
+}
+const HOP_BY_HOP_HEADERS = [
+  "host", "connection", "content-length", "keep-alive", "proxy-connection",
+  "proxy-authenticate", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
+];
+function stripConnectionListedHeaders(headers) {
+  const conn = headers.get("connection");
+  if (!conn) return;
+  for (const part of conn.split(",")) {
+    const name = part.trim().toLowerCase();
+    if (name) headers.delete(name);
+  }
+}
+function cleanRequestHeaders(srcHeaders) {
+  const headers = new Headers(srcHeaders);
+  stripConnectionListedHeaders(headers);
+  for (const h of HOP_BY_HOP_HEADERS) headers.delete(h);
+  for (const h of ["forwarded", "x-real-ip", "via", "cdn-loop", "true-client-ip"]) headers.delete(h);
+  for (const key of Array.from(headers.keys())) {
+    const k = key.toLowerCase();
+    if (
+      k.startsWith("x-relay-") ||
+      k.startsWith("x-magpie-relay-") ||
+      k.startsWith("x-forwarded-") ||
+      k.startsWith("cf-") ||
+      k.startsWith("x-vercel-")
+    ) {
+      headers.delete(key);
+    }
+  }
+  return headers;
+}
+function cleanResponseHeaders(srcHeaders) {
+  const headers = new Headers(srcHeaders);
+  stripConnectionListedHeaders(headers);
+  for (const h of HOP_BY_HOP_HEADERS) headers.delete(h);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  for (const key of Array.from(headers.keys())) {
+    const k = key.toLowerCase();
+    if (
+      k.startsWith("cf-") ||
+      k.startsWith("x-vercel-") ||
+      k.startsWith("x-relay-") ||
+      k.startsWith("x-magpie-relay-")
+    ) {
+      headers.delete(key);
+    }
+  }
+  return headers;
 }
 async function handleRelay(request) {
   const expected = typeof MAGPIE_RELAY_TOKEN !== "undefined" ? MAGPIE_RELAY_TOKEN : "";
@@ -77,12 +164,7 @@ async function handleRelay(request) {
   const relayPath = request.headers.get("x-relay-path") || "/";
   const resolved = resolveRelayTarget(target, relayPath);
   if (!resolved.ok) return new Response(resolved.reason, { status: resolved.status });
-  const headers = new Headers(request.headers);
-  [
-    "host", "connection", "content-length", "keep-alive", "proxy-connection",
-    "proxy-authenticate", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
-    "x-relay-target", "x-relay-path", "x-relay-auth", "x-magpie-relay-token",
-  ].forEach((h) => headers.delete(h));
+  const headers = cleanRequestHeaders(request.headers);
   const init = { method: request.method, headers, redirect: "manual" };
   if (request.method !== "GET" && request.method !== "HEAD") {
     init.body = request.body;
@@ -90,14 +172,25 @@ async function handleRelay(request) {
   }
   try {
     const upstream = await fetch(resolved.url, init);
-    if (upstream.status >= 300 && upstream.status < 400) {
-      return new Response(JSON.stringify({ error: "upstream redirects are not followed by the relay" }), { status: 502, headers: { "content-type": "application/json" } });
+    if (upstream.status === 304) {
+      return new Response(null, { status: 304, headers: cleanResponseHeaders(upstream.headers) });
     }
-    return new Response(upstream.body, { status: upstream.status, headers: upstream.headers });
+    if (upstream.status >= 300 && upstream.status < 400 && upstream.status !== 304) {
+      if (upstream.body && typeof upstream.body.cancel === "function") {
+        upstream.body.cancel().catch(() => {});
+      }
+      return new Response(JSON.stringify({ error: "upstream redirects are not followed by the relay" }), {
+        status: 502,
+        headers: { "content-type": "application/json", "x-magpie-relay-error": "1" },
+      });
+    }
+    const respHeaders = cleanResponseHeaders(upstream.headers);
+    const body = (upstream.status === 204 || upstream.status === 304 || request.method === "HEAD") ? null : upstream.body;
+    return new Response(body, { status: upstream.status, headers: respHeaders });
   } catch (error) {
     return new Response(JSON.stringify({ error: error && error.message ? error.message : "relay error" }), {
       status: 502,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-magpie-relay-error": "1" },
     });
   }
 }

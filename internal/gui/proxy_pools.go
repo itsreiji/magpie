@@ -570,31 +570,8 @@ var proxyRelayProbeClient = &http.Client{Timeout: 10 * time.Second, CheckRedirec
 
 func probeProxyPool(ctx context.Context, p settings.ProxyPool) (time.Duration, error) {
 	if p.Kind != "http" {
-		if strings.TrimSpace(p.Token) == "" {
-			return 0, errors.New("relay token is missing")
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, p.Endpoint, nil)
-		if err != nil {
-			return 0, errors.New("relay endpoint is invalid")
-		}
-		if p.Kind == "cloudflare" || p.Kind == "vercel" {
-			req.Header.Set("x-relay-auth", p.Token)
-		} else {
-			req.Header.Set("X-Magpie-Relay-Token", p.Token)
-		}
-		req.Header.Set("User-Agent", "Magpie-ProxyPool/1")
-		start := time.Now()
-		resp, err := proxyRelayProbeClient.Do(req)
-		latency := time.Since(start)
-		if err != nil {
-			return latency, fmt.Errorf("relay health request failed: %s", redactProxyErr(err.Error()))
-		}
-		defer resp.Body.Close()
-		okStatus := resp.StatusCode == http.StatusNoContent || ((p.Kind == "cloudflare" || p.Kind == "vercel") && resp.StatusCode == http.StatusBadRequest)
-		if !okStatus {
-			return latency, fmt.Errorf("relay health check returned HTTP %d, expected 204", resp.StatusCode)
-		}
-		return latency, nil
+		_, lat, err := netproxy.ProbePoolLeafWithClient(ctx, p, proxyRelayProbeClient)
+		return lat, err
 	}
 	addr, ok := settings.ResolveProxy(p.Endpoint)
 	if !ok {

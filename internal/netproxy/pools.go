@@ -758,15 +758,18 @@ func stripRelayHeaders(h http.Header) {
 		lower := strings.ToLower(key)
 		if strings.HasPrefix(lower, "x-relay-") || strings.HasPrefix(lower, "x-magpie-relay-") {
 			h.Del(key)
+			delete(h, key)
 		}
 	}
 	connectionHeaders := h.Values("Connection")
 	for _, line := range connectionHeaders {
 		for _, key := range strings.Split(line, ",") {
-			h.Del(strings.TrimSpace(key))
+			if trimmed := strings.TrimSpace(key); trimmed != "" {
+				h.Del(trimmed)
+			}
 		}
 	}
-	for _, key := range []string{"X-Magpie-Relay-Token", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "X-Original-URL", "X-Rewrite-URL", "Proxy-Authorization", "Proxy-Authenticate", "Connection", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
+	for _, key := range []string{"X-Magpie-Relay-Token", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "X-Original-URL", "X-Rewrite-URL", "Via", "CDN-Loop", "True-Client-IP", "Proxy-Authorization", "Proxy-Authenticate", "Connection", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
 		h.Del(key)
 	}
 }

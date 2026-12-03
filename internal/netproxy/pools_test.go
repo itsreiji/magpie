@@ -432,3 +432,44 @@ func TestGroupConcurrencyAndPreEgressFailover(t *testing.T) {
 		t.Fatalf("expected exhausted PoolError, got %v", err2)
 	}
 }
+
+func TestStripRelayHeaders(t *testing.T) {
+	h := http.Header{}
+	h.Set("x-magpie-relay-error", "1")
+	h.Set("X-Magpie-Relay-Token", "secret")
+	h.Set("X-Relay-Auth", "auth-secret")
+	h.Set("x-relay-custom", "custom")
+	h.Set("Via", "1.1 edge")
+	h.Set("CDN-Loop", "cloudflare")
+	h.Set("True-Client-IP", "203.0.113.10")
+	h.Set("Connection", "Keep-Alive, X-Hop-Custom")
+	h.Set("X-Hop-Custom", "hop-value")
+	h.Set("Keep-Alive", "timeout=5")
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Request-Id", "req-123")
+
+	stripRelayHeaders(h)
+
+	for _, stripped := range []string{
+		"x-magpie-relay-error",
+		"X-Magpie-Relay-Token",
+		"X-Relay-Auth",
+		"x-relay-custom",
+		"Via",
+		"CDN-Loop",
+		"True-Client-IP",
+		"Connection",
+		"X-Hop-Custom",
+		"Keep-Alive",
+	} {
+		if got := h.Get(stripped); got != "" {
+			t.Errorf("header %q was not stripped: got %q", stripped, got)
+		}
+	}
+	if got := h.Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	if got := h.Get("X-Request-Id"); got != "req-123" {
+		t.Errorf("X-Request-Id = %q, want req-123", got)
+	}
+}
