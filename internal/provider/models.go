@@ -372,8 +372,11 @@ var refreshEach = 8 * time.Second
 // for its model list, each for at most refreshEach, and answers those that
 // answered, in order: the Refresh of every list (the GUI's, `magpie
 // sync`). One switched off is asked nothing and keeps the list it had
-// (ChangQiu on Discord: Off means no request goes to it).
+// (ChangQiu on Discord: Off means no request goes to it). It is the
+// user's own refresh, so a plugin that keeps its list is told to ask its
+// vendor again (plugin.UserRefresh).
 func RefreshLists(ctx context.Context) []Listed {
+	ctx = plugin.UserRefresh(ctx)
 	var out []Listed
 	for _, p := range All() {
 		if !p.Ready() || p.Off || p.ListsOff() {
@@ -919,6 +922,11 @@ func newDue(ps []Provider) (due, skipped []newFetch) {
 		}
 		// a plugin's accounts were listed with the plugin's providers
 		if _, ok := p.Listed(); ok && !decide {
+			continue
+		}
+		// one that acts only when asked lists its models on its sign-in
+		// and the user's Fetch, never on magpie's start (AskedOnly)
+		if p.IsPlugin() && AskedOnly(p.PluginProvider()) && !decide {
 			continue
 		}
 		if t, ok := newFetches.m[p.ID]; ok && time.Since(t) < newFetchRetry {

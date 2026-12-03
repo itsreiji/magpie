@@ -1004,6 +1004,15 @@ every caller does.
   step aside only when the agent's accounts name `codex`
   (`accountHoldsOn`). Models are not held: the agent's list is the
   provider's whole list, narrowed only where a key's would be.
+- Nor does it change what the key is told. `Identity.BeforeAgent` is the
+  identity without the agent's choice (a key's and a group's accounts
+  kept), and every check of what a key may see reads it: `heldKey` (the
+  403 `gateway_key_held` of `/v1/magpie/quotas`, `usage`, `statusline`
+  and the rest), `keyLimit` (`/v1/magpie/limit`'s `full` and `heldTo`),
+  `scopeQuotas` (the quota cards), `keyListHolds` (the model lists) and
+  `nativeHeld` (#8635, ManTouMT: an unrestricted key was refused its
+  quotas from Claude Code set to one key of a relay). Routing still
+  reads the held identity.
 - The native route (`NativePath`) is skipped by `agentHeld`, and takes the
   agent's account itself (`nativeAgentAccount`).
 - One the provider no longer has (a key taken out, an account signed out)
@@ -1015,6 +1024,16 @@ every caller does.
   set to one, its account's menu ("All accounts" lets it go), and Add agent.
   The choices are written on Save, before the provider's own save,
   through `POST /api/provider/agentaccount` (`provider.SetAgentAccount`).
+
+- `remoteHeld` in
+  [`remote_magpie.go`](../../internal/gateway/remote_magpie.go), in the
+  chain between `keyLimited` and `agentHeld`, holds a request another
+  magpie sends with `X-Magpie-Held-Accounts` (a key there held to this
+  magpie's own accounts) by `access.Identity.HeldByRemote`: the strict
+  intersection with this key's own list, so the sender narrows and never
+  widens, and the reply says `X-Magpie-Holds-Accounts: 1`. The sending
+  side is `passOnHold`, at every send to a Remote magpie; see
+  [providers-accounts](providers-accounts.md).
 
 - Magpie's own requests are one more agent, `OwnAgent` ("magpie"; nb5p
   on Discord: Claude Code and Codex each on a relay key, memory tidying on
@@ -1053,7 +1072,7 @@ every caller does.
 `TestAgentAccountsRestingKeyFallsBack`, `TestAgentAccountsWithAGatewayKey`,
 `TestOwnRequestsHeldToMagpiesKey`, `TestOwnRequestsRestingKeyFallsBack`,
 `TestOwnAccountOnPicksMagpiesKey`, `TestGLMSearchOnMagpiesKey`,
-`TestHeldToAgent`,
+`TestHeldToAgent`, `TestBeforeAgent`, `TestAgentAccountsDoNotHoldGatewayKey`,
 `TestSetAgentAccount`, `TestAgentAccountRoute`, `agent-accounts.test.cjs`.
 
 ## A route group bound to chosen gateway keys
@@ -2869,6 +2888,11 @@ in it at all, no `server_tool_use` or `web_search_tool_result`
 ran no search: the tool dropped or left unused, and the model answered
 from what it knew.
 
+The searcher is asked streamed on Messages relays, its stream gathered
+into one reply (#8772, "Whole Messages replies through a remote magpie"
+below): a relay that puts its search's blocks only in a stream answered
+a whole request with the text alone, and its pages were lost.
+
 A searcher magpie picked by itself gives way to the next of `Searchers()`,
 up to three in all (#669). That fallback is not silent: `searchingInstead`
 puts on the search's `CallFor` the searcher asked first (`instead`), and
@@ -3066,13 +3090,25 @@ records that the list held one, set on every read and store where it does,
 so a list the user emptied stays empty. Search APIs are asked only after
 the providers (or first, when the user put them first), so the API added
 adds a way to search and takes none away. A list that holds a withdrawn
-plugin's API (`searchSuccessors`: the Antigravity plugin's
-`antigravity:antigravity`, which users set up by hand while agy-cli had no
-search) gets its successor's (`agy-cli:agy`) in front of it instead, once
-that provider is signed in (`carrySearch`, Kayphoon on #7632): switched off
-and mixed as the old one, the old one kept after it, and each old API
-carried once (`searchesCarried`), so agy removed after that stays removed.
-Covered by `TestWithdrawnSearchCarriedToAgy`.
+plugin's API (`searchSuccessors`) gets its successor's in front of it
+instead, once that provider is signed in (`carrySearch`, Kayphoon on
+#7632): switched off and mixed as the old one, the old one kept after it,
+and each old API carried once (`searchesCarried`). A provider switched off
+is not signed in for this, and its accounts search no more
+(`searchAccounts`: `SearchSignIn` finds it among all providers, and
+`accountsOn` reads only the accounts' own switches).
+
+The API of a provider that acts only when asked (`provider.AskedOnly`:
+agy-cli, agy-tui and the withdrawn Antigravity plugin; Google banned an
+account only added in magpie, 🙌DPRK🙌 on Discord) is never added or
+carried; the user puts it on the list. The Antigravity plugin's
+`antigravity:antigravity`, whose successor is `agy-cli:agy`, is carried
+no more. What magpie added before is taken off once
+(`dropQuietSearches`, marked `quietSearchesDropped`): the list's only entry
+when it is that API alone, or the agy entry carried in front of the old
+API, switched off and mixed as it is. One the user changed, or set up
+next to another, stays; a list the user fills (`SetSearchAPI`, a restore,
+sync) is marked as theirs. Covered by `TestQuietSearchLeftToTheUser`.
 Its pages are cleaned like a built-in's (`searchPlain`, `clipText`, six at
 most). It is asked with the time left of a quarter of the search's limit, and
 `plugin.RunSearch` returns when that is out, though the plugin's own fetch may
@@ -4358,8 +4394,24 @@ A reply asked whole has nothing to send until it is done, so a proxy in
 front of the remote (a Cloudflare Tunnel, about 100s) hung up with 524
 on a long generation; streamed, the remote sends its 200 and
 `: keepalive` comments after `keepHeldAfter` while the model is quiet.
-Only this hop changes: every other provider is asked as the client
-asked, and a client that streams is relayed its stream.
+Only this hop changes, and magpie's searcher's (below): every other
+provider is asked as the client asked, and a client that streams is
+relayed its stream.
+
+The searcher's request (`searchWith`'s `stream: false` body, `searching`
+on its context, also another magpie's searcher served here) is asked
+streamed and gathered the same way, to every Messages relay. An
+Anthropic-compatible relay wrote its search's `server_tool_use` and
+`web_search_tool_result` blocks into a stream alone and answered
+`stream: false` with the thinking and text, `usage.server_tool_use`
+still counting the search, so `searchWith` found no page, no `Sources:`
+went on and Claude Code's WebSearch said "No links found" (#8772,
+lixiaoshuang15 on X). A relay that turns `stream: false` away, or
+answers it with an empty 200, searches too. `gatherMessages` keeps
+server tool results whole, so `searchWith` reads the gathered body as
+before. Covered by `TestSearcherAskedStreamed` in
+[`search_stream_test.go`](../../internal/gateway/search_stream_test.go)
+(each of the three, red on the old code).
 
 The local gateway reads the stream to `message_stop` and gathers it
 ([`gatherMessages`](../../internal/gateway/gather_messages.go)) into the
