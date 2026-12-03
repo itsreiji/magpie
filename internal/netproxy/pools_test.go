@@ -220,10 +220,10 @@ func TestRelayPoolTimeoutCoversResponseBody(t *testing.T) {
 			f.Flush()
 		}
 		close(bodyStarted)
-		select {
-		case <-r.Context().Done():
-		case <-time.After(time.Second):
-		}
+		// Hold the body open until the pool's deadline cancels the request:
+		// returning at the same moment as the deadline lets the client read a
+		// clean EOF instead of the deadline error.
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
