@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -638,8 +639,8 @@ func Run(version string, showMain bool, link string) error {
 		}
 		// a set kept in a file of the user's (~/.agents/AGENTS.md) is
 		// edited outside magpie: the agents get each change, until this
-		// one has handed the gateway to the new version (#4938)
-		library.KeepLinked(backendCtx, 30*time.Second)
+		// one hands the gateway to the new version (#4938, reaching.go)
+		keepReaching(func(ctx context.Context) { library.KeepLinked(ctx, 30*time.Second) })
 	}()
 
 	// before the item is made, which starts as hidden as AppKit kept it
@@ -685,6 +686,8 @@ func Run(version string, showMain bool, link string) error {
 	// leaves the menu bar to it while it finishes its requests: one bird
 	if runtime.GOOS == "darwin" {
 		onHandedOver = h.leaveMenuBar
+		// the copy it ran from goes once it has quit (#8280)
+		go clearOnceGone(before, bundleOf())
 		// a magpie before this fix hid its item for good as it handed
 		// over (leaveMenuBar): once it has quit, bring the icon back
 		if before != 0 && !hiddenAtStart {

@@ -325,6 +325,14 @@ type agentJSON struct {
 	// OpenApp: its row menu opens the desktop app, not only a terminal
 	// (Codex, by the setting codexOpen, Yink88564391 on X)
 	OpenApp bool `json:"openApp,omitempty"`
+	// SignIns: the accounts its app has been signed in to, which magpie
+	// keeps and signs the app in to again (provider.AppSignIns: WorkBuddy,
+	// WorkBuddy AI; Kevendryr on X). Not connected only, as Claude Code's
+	// switch is: none when it is.
+	SignIns []provider.AppSignIn `json:"signIns,omitempty"`
+	// Env: magpie can give it an environment variable from the Library
+	// (library.GivesEnv), which its row menu offers (SecSummers on X)
+	Env bool `json:"env,omitempty"`
 }
 
 // clientJSON is an agent, or another client the gateway knows, as a
@@ -666,6 +674,10 @@ type settingsJSON struct {
 	// whether Pushover's token and user key are set; never either
 	// (VersunPan on X)
 	PushoverSet bool `json:"pushoverSet,omitempty"`
+	// whether a DingTalk robot's webhook and a ServerChan SendKey are set;
+	// never either, nor the robot's signing secret (yingxianyu on X)
+	DingTalkSet   bool `json:"dingtalkSet,omitempty"`
+	ServerChanSet bool `json:"serverChanSet,omitempty"`
 	// the update webhook a container calls to be updated (update.Hook):
 	// its host alone, never its path, query or token; UpdateHookEnv, it
 	// is MAGPIE_UPDATE_HOOK's; UpdateHookShow, magpie runs in a container,
@@ -995,6 +1007,8 @@ func settingsState() settingsJSON {
 	s.DiscordSet, s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook) != "", ""
 	s.PushoverSet = strings.TrimSpace(s.PushoverToken) != "" && strings.TrimSpace(s.PushoverUser) != ""
 	s.PushoverToken, s.PushoverUser = "", ""
+	s.DingTalkSet, s.DingTalkWebhook, s.DingTalkSecret = strings.TrimSpace(s.DingTalkWebhook) != "", "", ""
+	s.ServerChanSet, s.ServerChanKey = strings.TrimSpace(s.ServerChanKey) != "", ""
 	if h := update.HookOf(s.Settings); h.On() {
 		s.UpdateHookHost, s.UpdateHookTokenSet, s.UpdateHookEnv = h.Host(), h.Token != "", h.Env
 	}
@@ -1578,7 +1592,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, map[string]any{"agents": clis, "pending": pending})
 	})
 	// the agents magpie knows that aren't here, with their vendors' install
-	// commands to copy (#727)
+	// commands to copy and the package manager found on this machine (#4122)
 	mux.HandleFunc("GET /api/agents/install", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, agent.Installs())
 	})
@@ -1683,6 +1697,30 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
 		if err := a.RestartApp(ctx); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, state())
+	})
+	// its app signed in to another of the accounts it has been, or one of
+	// them forgotten (provider.SwitchAppSignIn: WorkBuddy's own sign-in)
+	mux.HandleFunc("POST /api/agents/signin/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Action, UID string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		var err error
+		switch in.Action {
+		case "switch":
+			err = provider.SwitchAppSignIn(r.PathValue("id"), in.UID)
+		case "forget":
+			err = provider.ForgetAppSignIn(r.PathValue("id"), in.UID)
+		default:
+			http.NotFound(rw, r)
+			return
+		}
+		if err != nil {
 			fail(rw, err)
 			return
 		}
@@ -2080,8 +2118,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// whether the agents' lists name a model with its provider's after it or
 	// alone (#335): their files are written again, and Codex asks again
 	mux.HandleFunc("POST /api/settings/plain-names", func(rw http.ResponseWriter, r *http.Request) {
-		// Mode is on, own (#92: not on the names the user gave) or off; a
-		// body of On alone is the two-way switch's, On meaning plain
+		// Mode is on, own (#92: not on the names the user gave), off or id
+		// (#8645: Model IDs as names); a body of On alone is the two-way
+		// switch's, On meaning plain
 		var in struct {
 			On   bool
 			Mode string
@@ -3284,13 +3323,16 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, map[string]bool{"ok": true})
 	})
-	// a Telegram bot's token and chat, a Discord webhook (gandli on X) and
-	// Pushover's token and user key (VersunPan on X), that every alert and
-	// the daily summary also go to. A field left out stays; "" takes it
-	// away. The tokens, the webhook and the user key are written and never
-	// read back by the page. telegramAPI is the Bot API server Telegram's
-	// go to, "" Telegram's own (Hexguu on X); it is no secret, and Save
-	// checks it and keeps it with no slash at its end.
+	// a Telegram bot's token and chat, a Discord webhook (gandli on X),
+	// Pushover's token and user key (VersunPan on X), a DingTalk robot's
+	// webhook and signing secret and a ServerChan SendKey (yingxianyu on
+	// X), that every alert and the daily summary also go to. A field left
+	// out stays; "" takes it away, and DingTalk's webhook taken away takes
+	// its secret too. The tokens, the webhooks, the user key, the secret
+	// and the SendKey are written and never read back by the page.
+	// telegramAPI is the Bot API server Telegram's go to, "" Telegram's own
+	// (Hexguu on X); it is no secret, and Save checks it and keeps it with
+	// no slash at its end.
 	mux.HandleFunc("POST /api/settings/alert-channels", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			TelegramToken  *string `json:"telegramToken"`
@@ -3299,6 +3341,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			DiscordWebhook *string `json:"discordWebhook"`
 			PushoverToken  *string `json:"pushoverToken"`
 			PushoverUser   *string `json:"pushoverUser"`
+			DingTalkHook   *string `json:"dingtalkWebhook"`
+			DingTalkSecret *string `json:"dingtalkSecret"`
+			ServerChanKey  *string `json:"serverChanKey"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -3323,6 +3368,17 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.PushoverUser != nil {
 			s.PushoverUser = *in.PushoverUser
 		}
+		if in.DingTalkSecret != nil {
+			s.DingTalkSecret = *in.DingTalkSecret
+		}
+		if in.DingTalkHook != nil {
+			if s.DingTalkWebhook = *in.DingTalkHook; strings.TrimSpace(s.DingTalkWebhook) == "" {
+				s.DingTalkSecret = ""
+			}
+		}
+		if in.ServerChanKey != nil {
+			s.ServerChanKey = *in.ServerChanKey
+		}
 		if err := settings.CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
 			fail(rw, err)
 			return
@@ -3332,6 +3388,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		if err := settings.CheckPushover(s.PushoverToken, s.PushoverUser); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckDingTalk(s.DingTalkWebhook, s.DingTalkSecret); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckServerChan(s.ServerChanKey); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -3374,8 +3438,8 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
-	// a message to the saved Telegram chat, Discord webhook or Pushover
-	// user, to see that it arrives
+	// a message to the saved Telegram chat, Discord webhook, Pushover user,
+	// DingTalk robot or ServerChan SendKey, to see that it arrives
 	mux.HandleFunc("POST /api/alert-channels/test", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			To string `json:"to"`
@@ -3391,7 +3455,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				c = &x
 			}
 		}
-		name := map[string]string{"telegram": "Telegram", "discord": "Discord", "pushover": "Pushover"}[in.To]
+		name := channelName(in.To, "en")
 		if name == "" {
 			fail(rw, fmt.Errorf("no such alert channel: %q", in.To))
 			return
@@ -3400,7 +3464,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, fmt.Errorf("%s isn't set", name))
 			return
 		}
-		title, body := barkTestText(trayLang(s.Lang, systemLang), name)
+		title, body := barkTestText(trayLang(s.Lang, systemLang), channelName(in.To, trayLang(s.Lang, systemLang)))
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		if err := c.send(ctx, title, body); err != nil {
@@ -3728,6 +3792,7 @@ func stateSettings(s settings.Settings) settings.Settings {
 	s.Proxies, s.LANKey, s.BarkKey, s.GitHubToken = nil, "", "", ""
 	s.TelegramToken, s.DiscordWebhook = "", ""
 	s.PushoverToken, s.PushoverUser = "", ""
+	s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = "", "", ""
 	s.UpdateHook, s.UpdateHookToken = "", ""
 	for i := range s.ProxyPools {
 		s.ProxyPools[i].Token = ""
@@ -3873,6 +3938,10 @@ func state() stateJSON {
 		aj.Command = agentLine(a, aj.Launch, runtime.GOOS)
 		aj.Terminal = terminalHere() && aj.Command != ""
 		aj.OpenApp = a.ID == "codex" && codexOpensApp()
+		if !aj.Wired {
+			aj.SignIns = provider.AppSignIns(a.ID)
+		}
+		aj.Env = library.GivesEnv(a)
 		if a.Native != nil {
 			native := a.Native.Read()
 			aj.Native = &native

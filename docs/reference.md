@@ -113,6 +113,7 @@ line; agents connected to magpie lose it when it quits.
 | OmO (omo-ai) | `~/.omo/agent/settings.json` (+ `models.json`; `$OMO_CODING_AGENT_DIR`, `$SENPI_CODING_AGENT_DIR`) | model |
 | Prime Agent  | `~/.prime/agent/settings.json` (+ `models.json`; `$PRIME_AGENT_CODING_AGENT_DIR`) | model, thinking (Pi's fields; its key `magpie-prime-agent` names it, since its requests carry no User-Agent; the global settings alone, `allowedModels` and `subagentDefaultModel` left as they are) |
 | mu           | `~/.mu/agent/settings.json` (+ `models.json`; `$MU_AGENT_DIR`, `$KYRN_AGENT_DIR`, `$MU_CODING_AGENT_DIR`, `$KYRN_CODING_AGENT_DIR`, or `~/.kyrn/agent` while there is no `~/.mu`) | model, thinking (Pi's fields; its key `magpie-mu` names it, since its requests say `pi/<version>`; the desktop app uses the same folder; its judge in `~/.mu/mu.json` left alone) |
+| Feynman      | `~/.feynman/agent/settings.json` (+ `models.json`; `$FEYNMAN_HOME/.feynman/agent`) | model, thinking (Pi's fields; its key `magpie-feynman` names it, since its requests say `pi/<version>`; `FEYNMAN_MODEL` or `--model` still overrides it for that run; its memory and sessions left alone) |
 | Goose        | `~/.config/goose/config.yaml`     | model           |
 | Cursor CLI   | `~/.cursor/cli-config.json`       | model           |
 | Zed          | `~/.config/zed/settings.json` (`$XDG_CONFIG_HOME` on Linux, `%APPDATA%\Zed` on Windows) | model (a `magpie` OpenAI-compatible provider; its catalog in Zed's picker) |
@@ -723,6 +724,7 @@ magpie gateway-key limit <id> list     # each limit, used, left and reset
 magpie gateway-key limit <id> 10d --tokens 5m   # every 10 days, from now
 magpie gateway-key limit <id> total --cost 300  # $300 in total, until reset
 magpie gateway-key limit <id> account --account codex/me@example.com --window 5h --tokens 2m   # with that account's 5 hours
+magpie gateway-key limit <id> account --account codex/me@example.com --window Weekly --stop-at 80   # stops once that week is 80% used
 magpie gateway-key limit <id> 5h --tokens 200k  # every 5 hours, from now
 magpie gateway-key limit <id> add week --cost 20   # one more limit; all must pass
 magpie gateway-key limit <id> add month --cost 20 --model openai/*   # a limit of only OpenAI's models
@@ -2680,6 +2682,18 @@ has it too: set a key under Settings › General › Quick panel shortcut, press
 it from any app, open Claude Code's (or Codex's) row and click its
 *account* line.
 
+**Switching WorkBuddy's own sign-in.** magpie keeps a copy of each
+account the WorkBuddy (or WorkBuddy AI) app has been signed in to on this
+computer, as the app wrote it, and sends no request for any of them. Sign
+in to another account in the app itself; magpie keeps that one too. The
+row of a WorkBuddy not connected on Agents then shows the account it is
+signed in to, and its *Switch accounts only* menu signs the app in to
+another of them, which the app picks up while it runs. *Forget an
+account…* drops one that isn't signed in now. From a terminal:
+`magpie accounts signin workbuddy` lists them, and `switch <name>` or
+`forget <name>` after it does the same. An account whose sign-in has
+lapsed says *Sign-in required*: sign in to it in the app again.
+
 **How often an allowance is read.** Routing uses what was read last and
 never waits for a reading, except the first one after magpie starts (3
 seconds at most). A reading over a minute old is read again in the
@@ -4195,9 +4209,10 @@ through this gateway, never this machine's agents' session files
 model names) and the desktop's alerts and tray. Codex's and Claude Code's own
 settings (Codex subagents, long conversations, Codex thread titles and the
 rest) are on the Agents page, in the agent's opened row, so a gateway has
-none of them. `magpie web` is in it by itself when it finds
-no agents on its machine, as in the container, and with
-`magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
+none of them. `magpie web` is in it by itself in a container
+(`gateway.InContainer`), even when it finds a CLI there that a
+subscription's sign-in installed (Cursor's, Devin's), when it finds no
+agents on its machine, and with `magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
 On or Off for this machine (it wins over both); Off brings every page back.
 The app's own window is never in gateway mode.
 
@@ -4545,7 +4560,17 @@ magpie restore magpie.magpie-backup         # on the other machine
 magpie restore --no-agents b.magpie-backup  # providers, settings, profiles; agents left as they are
 magpie restore --no-library b.magpie-backup # the library here left as it is
 magpie backup --no-usage ~/b.magpie-backup  # no usage history in it
+magpie backup --no-skills --no-mcp ~/b.magpie-backup # the library without its skills and MCP servers
+magpie restore --no-mcp b.magpie-backup     # the MCP servers here left as they are
 ```
+
+`--no-skills` and `--no-mcp` leave the library's skills or MCP servers out
+of a backup, or out of a restore: the computer restoring keeps its own. A
+backup made so needs a magpie that knows it (v0.1.5446 or later); an older
+one says to update instead of reading it as every skill or server removed.
+Between a Mac or Linux and Windows a server's start written for the other
+system never replaces this computer's, and a path in the other computer's
+home is read in this one's when the file is there.
 
 A backup holds your providers (with their keys, unless `--no-keys`), the
 pictures picked for them, the settings, the profiles, every agent's model and

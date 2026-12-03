@@ -30,7 +30,7 @@ function wireHeadersView(h, open, toggle) {
   b.setAttribute("aria-expanded", String(open));
   const chev = el("span", "call-chev");
   chev.append(svg(CHEV_R, 11, 1.6));
-  b.append(chev, el("span", "", t("HTTP headers")));
+  b.append(el("span", "", t("HTTP headers")), chev);
   b.onclick = (ev) => { ev.stopPropagation(); toggle(); };
   box.append(b);
   if (!open) return box;
@@ -866,7 +866,7 @@ function mountUsageFolds() {
   const toSet = $("#usageToSet");
   if (toSet) toSet.onclick = (e) => openSettingsAt(e, "usage", "#quotaLeftRow");
   for (const b of $$("#usagePane .row-head .fold[data-fold]")) {
-    b.prepend(svg(CHEV_R, 11, 1.6));
+    b.append(svg(CHEV_R, 11, 1.6));
     b.after(el("span", "grow us-sort-gap"), usageSortPick(b.dataset.fold));
     b.onclick = () => {
       const id = b.dataset.fold;
@@ -1712,7 +1712,7 @@ function quotaRowMenuItems(card, target, of) {
   // "Pool · 5 hours", a family's and a model's by their own
   const row = target?.closest?.(".quota");
   const name = row && card.contains(row) && row.querySelector(".quota-name")?.textContent;
-  const own = name && [...familyWindows(q.windows), ...q.windows].find((w) => t(w.name) === name);
+  const own = name && [...familyWindows(q.windows), ...q.windows].find((w) => winName(w) === name);
   const pick = own ? [windowGroup(own)] : groups;
   return pick.map((g, i) => ({ name: t("Hide {name} from Overview", { name: t(g) }), literal: true, icon: EYE_OFF, sep: i === 0, run: () => hideQuotaRows([windowHideKey(q, g)], true) }));
 }

@@ -33,23 +33,50 @@ function spanOf(s) {
   return !(h > 0) ? "" : h < 24 ? Math.round(h) + "h" : h % 168 === 0 && h < 672 ? h / 168 + "w" : Math.round(h / 24) + "d";
 }
 const SPAN = /^(\d+)\s*(minute|hour|day|week|month)s?$/i;
-const SPAN_WORD = /^(daily|weekly|monthly|day|week|month|today|this week|this month)$/i;
+const SPAN_SHORT = /^(\d+)\s*(m|min|h|hr|d|w|wk|mo)$/i;
+const SPAN_WORD = { daily: "1d", day: "1d", today: "1d", weekly: "7d", week: "7d", "this week": "7d", monthly: "1mo", month: "1mo", "this month": "1mo" };
+const SHORT = { m: "m", min: "m", h: "h", hr: "h", d: "d", w: "w", wk: "w", mo: "mo" };
 
-// compactName: the window's own name, then its span: "Opus · 7d" for
+// spanName: a part of a window's name that is its span, said short ("5h",
+// "7d"), read before anything is translated: "1 day", "1d" and "Daily"
+// are each "1d"; "" for any other part
+function spanName(p) {
+  p = String(p ?? "").trim();
+  if (SPAN.test(p)) return shortWindow(p);
+  const m = SPAN_SHORT.exec(p);
+  return m ? m[1] + SHORT[m[2].toLowerCase()] : SPAN_WORD[p.toLowerCase()] || "";
+}
+
+// compactName: the window's own name, then its span once: "Opus · 7d" for
 // "7 days · Opus", "5h", a pool's "Gemini · 5h", a model's window
-// "Gemini 3 Flash · 5h"
+// "Gemini 3 Flash · 5h", "gpt-5.6-sol · 1d" for "gpt-5.6-sol · Daily",
+// "· 1d" or "· 1 day" in every language (Axel Burks on Discord: the span
+// was looked for in the translated name, so 每日版 and "1d" got a second
+// "1d", and "Daily" read as the update channel)
 function compactName(w) {
   if (w.group) return w.name;
   const parts = w.window ? [w.pool, w.window] : String(w.name || "").split(" · ");
-  const spans = parts.filter((p) => SPAN.test(p)).map(shortWindow);
-  const rest = parts.filter((p) => !SPAN.test(p)).map((p) => t(p));
-  if (!spans.length && !rest.some((p) => SPAN_WORD.test(p)) && spanOf(w.period)) spans.push(spanOf(w.period));
+  const spans = parts.map(spanName).filter(Boolean);
+  const rest = parts.filter((p) => !spanName(p)).map(winWord);
+  if (!spans.length && spanOf(w.period)) spans.push(spanOf(w.period));
   return [...rest, ...spans].join(" · ") || winName(w);
+}
+
+// idle: a window not started yet, whose reset says nothing. A ChatGPT
+// (Codex) window starts at the account's first request, and until then
+// the backend gives as its reset a whole window from the reading, which
+// moves on with every read (idle in provider/codex_warmup.go); Claude's
+// gives none at all. Any other window at 0 used, a month's or a day's
+// that resets on a date of its own, tells its reset, as the full card's
+// rings, the Usage page and the menu bar do (Axel Burks on Discord).
+function idle(w, q) {
+  const from = Date.parse(q.readAt || q.asOf) || Date.now();
+  return !(w.used > 0) && w.period > 0 && Math.abs(Date.parse(w.resetsAt) - from - w.period * 1000) < 600e3;
 }
 
 // a window's line: name, meter, share and reset, each its own cell of the
 // card's grid, so the meters of every line start and end together
-function compactRow(w) {
+function compactRow(w, q) {
   const cells = [];
   const name = el("span", "pc-name", compactName(w));
   cells.push(name);
@@ -61,7 +88,7 @@ function compactRow(w) {
     const fill = track.appendChild(el("i"));
     fill.style.width = quotaFill(w) + "%";
     elapsedMark(track, w);
-    const reset = at && w.used > 0 ? (at <= Date.now() ? t("Reset time passed") : resetClock(at) + " · " + untilText(at)) : "";
+    const reset = at && !idle(w, q) ? (at <= Date.now() ? t("Reset time passed") : resetClock(at) + " · " + untilText(at)) : "";
     cells.push(track, el("b", "pc-pct", quotaFill(w) + "%"), el("span", "pc-reset", reset));
   }
   const tip = winName(w) + " · " + quotaText(w)
@@ -105,7 +132,7 @@ function compactCard(q, first) {
   // a family's each on its own line
   const shared = q.windows.filter((w) => !w.unlimited && !quotaNoShare(w));
   const ws = (shared.some(isPool) ? poolWindows(shared) : shared).flatMap((w) => w.tiers || [w]);
-  for (const w of [...ws, ...q.windows.filter((w) => w.unlimited || quotaNoShare(w))]) card.append(...compactRow(w));
+  for (const w of [...ws, ...q.windows.filter((w) => w.unlimited || quotaNoShare(w))]) card.append(...compactRow(w, q));
   if (q.balance) card.append(balanceRow(q, "What is left on the account besides its windows", false));
   if (q.asOf) card.append(el("span", "pq-sub pq-asof pc-wide", asOfText(q, true)));
   return card;

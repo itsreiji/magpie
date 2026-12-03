@@ -279,6 +279,16 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
 	if q.OpenCodeFree(model) && body != "" {
+		if q.ZenFreeOnGo(model) && proto != Gemini {
+			// one of Zen's free models an OpenCode Go key lists, asked at
+			// Zen's free tier as the gateway asks it (forwardOnce), and
+			// signed there with the public key (probeOnce); asked at Go
+			// it was refused "isn't included in OpenCode Go" (CorrectRoad
+			// on X, 测试模型)
+			if u := ZenFreeOnGoURL(url, proto); u != "" {
+				url = u
+			}
+		}
 		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body)
 	}
 	if q.IsCline() && body != "" {
@@ -594,7 +604,7 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 	} else {
 		var ok bool
 		if acct, ok = p.accountFor(model); !ok {
-			return Result{Model: model, Error: "every account that's on is set not to serve this model"}
+			return Result{Model: model, Error: AccountsBarred}
 		}
 	}
 	ctx, p = p.loggedAs(ctx, acct), acct
@@ -646,7 +656,11 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 	// a key made for that endpoint, else one made for any, that sees it
 	q, ok := p.keySeeing(proto, model)
 	if !ok {
-		return Result{Protocol: proto, Model: model, Error: "no key that's on sees this model"}
+		why := "no key that's on sees this model"
+		if p.keysBarred(model) {
+			why = KeysBarred
+		}
+		return Result{Protocol: proto, Model: model, Error: why}
 	}
 	if draws {
 		// as the gateway does, one the images API doesn't serve is tried
@@ -702,6 +716,31 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 		}
 	}
 	return r
+}
+
+// AccountsBarred and KeysBarred are why a test of a model went to no
+// account, or key, when every one that's on has a list of models of its
+// own that leaves it out (AccountServes): with where to change that, by
+// the labels the account's row shows. The GUI translates them whole.
+const (
+	AccountsBarred = "every account that's on is set not to serve this model: in Providers, click the model count on an account's row (such as “2 models”), tick this model and Save, or choose All models"
+	KeysBarred     = "every key that's on is set not to serve this model: in Providers, click the model count on a key's row (such as “2 models”), tick this model and Save, or choose All models"
+)
+
+// keysBarred says whether a key that's on sees model, by its plan and its
+// vendor's list, and every such key's own list of models leaves it out.
+func (p Provider) keysBarred(model string) bool {
+	sees := false
+	for _, k := range p.KeysOn() {
+		if !p.Serves(k, model) {
+			continue
+		}
+		if p.AccountServes(keyID(k.Key), model) {
+			return false
+		}
+		sees = true
+	}
+	return sees
 }
 
 // keySeeing is p with the key a test of model on proto goes with: of
@@ -1191,9 +1230,14 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// the test is told the error (WaitHeader, plugins#827)
 		req.Header.Set(WaitHeader, strconv.Itoa(int(wait/time.Second)))
 	}
-	if err := p.Sign(ctx, req, proto, body); err != nil {
+	if err := p.zenFreeSigner(req).Sign(ctx, req, proto, body); err != nil {
 		r.Error = err.Error()
 		return r
+	}
+	if OpenCodeURL(url) {
+		// gzipped, as the gateway sends it and OpenCode 2.4.3 and later
+		// send theirs (opencode_gzip.go)
+		OpenCodeCompressed(req, body)
 	}
 	if p.chatGPTDraws(model) && strings.HasSuffix(req.URL.Path, "/images/generations") {
 		// as the gateway asks it: the images API answers in JSON, not the
@@ -1246,6 +1290,12 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// a GLM Coding Plan's key at Zhipu's pay-as-you-go endpoint
 		res, err = RetryZhipuCoding(p, req, res, send)
 	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
+		// a free model OpenCode Go turns away ("Model is unavailable",
+		// "isn't included in OpenCode Go") asked at Zen's free tier with
+		// the public key, as the gateway asks it
+		res, err = RetryOpenCodeFreeOnZen(p, proto, req, res, send)
+	}
 	if err == nil {
 		// Zhipu's Responses API refuses a key 200, in an envelope: the
 		// refusal it is, not a green check (@xanahopper on X)
@@ -1288,7 +1338,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	}
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 	r.Error = APIError(b, res.Status)
-	if hint := p.NoCreditHint(res.StatusCode, b); hint != "" {
+	if hint := p.RefusalHint(res.StatusCode, b); hint != "" {
 		r.Error += " — " + hint
 	}
 	if p.IsPlugin() && res.StatusCode == http.StatusServiceUnavailable && res.Header.Get("Retry-After") != "" && strings.Contains(strings.ToLower(r.Error), "queued") {

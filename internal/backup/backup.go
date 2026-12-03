@@ -377,6 +377,7 @@ func Collect(keys bool, app string) (Bundle, error) {
 			// machine's token would be half a channel
 			s.TelegramToken, s.TelegramChat, s.DiscordWebhook = "", "", ""
 			s.PushoverToken, s.PushoverUser = "", ""
+			s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = "", "", ""
 		}
 		b.Settings = &s
 	}
@@ -423,6 +424,30 @@ func withoutKeys(p provider.Provider) provider.Provider {
 	return p
 }
 
+// sealVersion is the envelope's version for b: 2 for a Library that
+// leaves its skills or servers out (library.Bundle.Without), which a
+// magpie before it would read as every one of them removed, so it is
+// told to update instead; 1, as before, for every other.
+func sealVersion(b Bundle) int {
+	if b.Library != nil && len(b.Library.Without) > 0 {
+		return 2
+	}
+	return 1
+}
+
+// LibraryOff is the Library's parts a choice leaves out (library.Parts):
+// skills and mcp are nil or true for in.
+func LibraryOff(skills, mcp *bool) []string {
+	var off []string
+	if skills != nil && !*skills {
+		off = append(off, library.PartSkills)
+	}
+	if mcp != nil && !*mcp {
+		off = append(off, library.PartMCP)
+	}
+	return off
+}
+
 // Seal encrypts the bundle under the passphrase.
 func Seal(b Bundle, pass string) ([]byte, error) {
 	if pass == "" {
@@ -432,7 +457,7 @@ func Seal(b Bundle, pass string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := envelope{Format: format, Version: 1, KDF: "pbkdf2-sha256", Iterations: iterations,
+	e := envelope{Format: format, Version: sealVersion(b), KDF: "pbkdf2-sha256", Iterations: iterations,
 		Salt: saltFor(pass), Nonce: make([]byte, 12)}
 	rand.Read(e.Nonce)
 	gcm, err := aead(pass, e)
@@ -465,7 +490,7 @@ func Open(data []byte, pass string) (Bundle, error) {
 	if e.Format != format {
 		return Bundle{}, ErrNotBackup
 	}
-	if e.Version != 1 || e.KDF != "pbkdf2-sha256" {
+	if e.Version < 1 || e.Version > 2 || e.KDF != "pbkdf2-sha256" {
 		return Bundle{}, errors.New("this backup was made by a newer magpie; update magpie to open it")
 	}
 	if e.Iterations < 100_000 || e.Iterations > 10_000_000 || len(e.Nonce) != 12 || len(e.Salt) < 16 {
@@ -662,6 +687,7 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 			s.BarkServer, s.BarkKey = cur.BarkServer, cur.BarkKey
 			s.TelegramToken, s.TelegramChat, s.TelegramAPI, s.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.TelegramAPI, cur.DiscordWebhook
 			s.PushoverToken, s.PushoverUser = cur.PushoverToken, cur.PushoverUser
+			s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = cur.DingTalkWebhook, cur.DingTalkSecret, cur.ServerChanKey
 			s.OTel.Headers = nil
 			if strings.TrimRight(strings.TrimSpace(s.OTel.Endpoint), "/") == cur.OTel.Endpoint {
 				s.OTel.Headers = cur.OTel.Headers

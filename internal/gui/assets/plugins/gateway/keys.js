@@ -78,9 +78,10 @@ async function loadGatewayKeys() {
   }
 }
 
-// refreshGatewayKeys reads the keys again for what each has used of its
-// limits, which only a visit to the page read before: left open, a reset
-// key's line said $0.00 however much was spent after it (Young on Discord).
+// refreshGatewayKeys reads the keys again for what each has used, of its
+// limits and in all, which only a visit to the page read before: left
+// open, a reset key's line said $0.00 however much was spent after it
+// (Young on Discord).
 // It runs as the page is drawn again (the window back, a Refresh) and on
 // a timer while the page is in sight; the list is drawn again only when
 // it changed, and not while a key is being added, renamed or its limit
@@ -99,14 +100,15 @@ async function refreshGatewayKeys() {
   if (gatewayKeyDraft === null && gatewayLimit === null && !$("#gatewayKeys .rename-in")) renderGatewayKeys();
 }
 // the timer: only while the Gateway page is in sight, as a look with
-// nothing to do wakes the web content process all the same (#3185)
+// nothing to do wakes the web content process all the same (#3185), and
+// while a key is on, as each on key's spend line can change
 let gatewayKeysTick = 0;
 function gatewayKeysTicks() {
   const page = $("#view-gateway");
   if (!page || page.hidden || document.hidden) { clearInterval(gatewayKeysTick); gatewayKeysTick = 0; return; }
   gatewayKeysTick ||= setInterval(() => {
     if ($("#view-gateway").hidden || document.hidden) return gatewayKeysTicks();
-    if (view === "gateway" && gatewayKeys?.some((k) => !k.off && keyUsed(k).length)) refreshGatewayKeys();
+    if (view === "gateway" && gatewayKeys?.some((k) => !k.off)) refreshGatewayKeys();
   }, 15e3);
 }
 
@@ -235,7 +237,7 @@ function renderGatewayKeys() {
     // the copy sits by the key it copies (the owner: stranded among the
     // badges it read as nobody's); Rotate and Remove wait in the row's menu
     row.append(tick, gatewayRename(k), el("span", "plan mono", k.masked), copyCallerKeyBtn(k), el("span", "grow"), ...(k.browser ? [gatewayBrowserTag()] : k.readOnly ? [gatewayReadOnlyTag()] : k.admin && gatewayKeyCanAdmin(k) ? [gatewayAdminTag(k)] : []), ...(k.memory && gatewayKeyCanAdmin(k) ? [gatewayMemoryTag()] : []), gatewayModelsBadge(k), ...gatewayKeptOutBadge(k), ...gatewayMCPBadge(k), gatewayQuotasBadge(k), ...(k.browser || k.readOnly ? [] : [gatewayConcurrencyBadge(k), ...gatewaySessionsBadge(k), gatewayTierBadge(k), gatewayRoutingBadge(k), gatewayRedactBadge(k)]), gatewayLimitBadge(k), gatewayKeyMore(k));
-    const under = gatewayLimit?.id === k.id ? [gatewayLimitEditor(k)] : keyUsed(k).map((u) => gatewayLimitLine(k, u));
+    const under = gatewayLimit?.id === k.id ? [gatewayLimitEditor(k)] : [...keyUsed(k).map((u) => gatewayLimitLine(k, u)), ...gatewaySpendLine(k)];
     if (under.length) row.classList.add("with-limit"), row.append(...under);
     list.append(row);
   }
@@ -1167,7 +1169,10 @@ function gatewayRoutingBadge(k) {
 
 // A key's masking (y0ngb1n on X): as Settings › Privacy says, always on, or
 // off for a device the user trusts. A request with no key (this
-// computer's own) follows the settings.
+// computer's own) follows the settings. A key that follows them says what
+// they do now (CNSA0422 on X: a bare "Masking" read as off, while the
+// key's requests were masked), styled as not set; "Masking" only while
+// the settings aren't read yet.
 const KEY_REDACT = [
   { v: "", name: "Follow Settings", note: "" },
   { v: "on", name: "On", note: "" },
@@ -1178,7 +1183,9 @@ function gatewayRedactBadge(k) {
   const cur = KEY_REDACT.find((o) => o.v === own) || KEY_REDACT[0];
   const b = el("button", "amodels key-redact" + (own ? " set" : ""));
   b.type = "button";
-  b.textContent = t(own === "on" ? "Masking on" : own === "off" ? "Masking off" : "Masking");
+  const s = prefs || state?.settings;
+  const now = own || (s ? (s.redact || s.redactPersonal || s.redactWords?.length ? "on" : "off") : "");
+  b.textContent = t(now === "on" ? "Masking on" : now === "off" ? "Masking off" : "Masking");
   b.title = t(own === "on" ? "This key's requests are always masked" : own === "off" ? "This key's requests are never masked" : "This key's requests are masked as Settings › Privacy says");
   b.setAttribute("aria-label", t("Masking"));
   b.setAttribute("aria-haspopup", "menu");
@@ -1236,6 +1243,13 @@ function limitTokens(v) {
   const mult = { k: 1e3, m: 1e6, b: 1e9, "万": 1e4, "亿": 1e8 }[m[2]] || 1;
   return Math.round(parseFloat(m[1]) * mult);
 }
+// limitPct reads an account limit's stop: a whole percent from 1 to 100,
+// "80" or "80%"; 0 for none, NaN for what isn't one
+function limitPct(v) {
+  const s = String(v ?? "").trim().replace(/[%％]$/, "").trim();
+  if (!s) return 0;
+  return /^\d{1,3}$/.test(s) && +s >= 1 && +s <= 100 ? +s : NaN;
+}
 function limitCost(v) {
   const s = String(v ?? "").trim().replace(/^[$＄]/, "");
   if (!s) return 0;
@@ -1258,7 +1272,7 @@ function limitDraft(k, n) {
   const taken = keyLimits(k).map((x) => x.period);
   // a new one in a window the key has no limit in yet: a week beside 5 hours
   const period = l.period || (n ? ["week", "hours", "day", "month"].find((p) => !taken.includes(p)) || "days" : "day");
-  return { id: k.id, n, period, days: l.days ? String(l.days) : "", hours: l.hours ? String(l.hours) : (n && period === "hours" ? "5" : ""), tokens: l.tokens ? String(l.tokens) : "", cost: l.cost ? String(l.cost) : "", cacheReads: !!l.cacheReads, models: [...(l.models || [])], account: l.account || "", accountWindow: l.accountWindow || "" };
+  return { id: k.id, n, period, days: l.days ? String(l.days) : "", hours: l.hours ? String(l.hours) : (n && period === "hours" ? "5" : ""), tokens: l.tokens ? String(l.tokens) : "", cost: l.cost ? String(l.cost) : "", cacheReads: !!l.cacheReads, models: [...(l.models || [])], account: l.account || "", accountWindow: l.accountWindow || "", usedPct: l.usedPct ? String(l.usedPct) : "" };
 }
 // bindingUsed is the limit holding a key most: of those spent, the one
 // that resets last, as it is refused until then (one whose reset isn't
@@ -1281,6 +1295,7 @@ function gatewayLimitBadge(k) {
     const parts = [];
     if (u.tokenLimit) parts.push(fmtN(u.tokens) + " / " + fmtN(u.tokenLimit));
     if (u.costLimit) parts.push(usd(u.cost) + " / " + usd(u.costLimit));
+    if (u.usedPct) parts.push((u.accountUsedUnknown ? "?" : Math.round(u.accountUsed || 0) + "%") + " / " + u.usedPct + "%");
     b.textContent = (u.spent ? t("Spent") + " · " : "") + parts.join(" · ") + " · " + perWords(u.period, u.days, u.hours, u)
       + (u.models?.length ? " · " + limitModels(u.models) : "")
       + (more > 0 ? " · " + t(more === 1 ? "+1 limit" : "+{n} limits", { n: more }) : "");
@@ -1307,10 +1322,15 @@ function gatewayLimitLine(k, u) {
   if (u.models?.length) parts.push(limitModels(u.models));
   if (u.tokenLimit) parts.push(t("{used} of {limit} tokens · {left} left", { used: fmtN(u.tokens), limit: fmtN(u.tokenLimit), left: fmtN(u.tokensLeft) }));
   if (u.costLimit) parts.push(t("{used} of {limit} estimated · {left} left", { used: usd(u.cost), limit: usd(u.costLimit), left: usd(u.costLeft) }));
+  // an account limit's stop (pppuuu on Discord): the account's window's
+  // share as last read; one that can't be read holds the key
+  if (u.usedPct) parts.push(u.accountUsedUnknown ? t("stops at {pct}% of the account · its use can't be read now", { pct: u.usedPct })
+    : t("stops at {pct}% of the account · {used}% used", { pct: u.usedPct, used: Math.round(u.accountUsed || 0) }));
   const at = new Date(u.reset);
   // an account's window whose reset can't be read now: the key is held
   // to what it spent since the earliest the window can have begun
-  if (u.resetUnknown) parts.push(t(u.spent ? "refused until the account's window resets" : "resets with the account's window"));
+  if (u.stopped && u.accountUsedUnknown) parts.push(t("refused until the account's use can be read"));
+  else if (u.resetUnknown) parts.push(t(u.spent ? "refused until the account's window resets" : "resets with the account's window"));
   else if (u.period !== "total") parts.push(t(u.spent ? "refused until {when}" : "resets {when}", { when: resetClock(at) }));
   else if (u.spent) parts.push(t("refused until reset"));
   if (u.inFlight) parts.push(t(u.inFlight === 1 ? "1 in flight" : "{n} in flight", { n: u.inFlight }));
@@ -1325,6 +1345,25 @@ function gatewayLimitLine(k, u) {
   return line;
 }
 
+// gatewaySpendLine says what a key has used today, this month and in
+// all, limited or not (CorrectRoad on X: each key's spend in dollars, as
+// sub2api shows it): its tokens as a limit counts them, and their cost at
+// the Usage page's prices, in its currency. A key never used says nothing.
+const SPEND_WINDOWS = [["today", "Today"], ["month", "This month"], ["total", "In all"]];
+function gatewaySpendLine(k) {
+  if (!k.spend?.total?.calls) return [];
+  const line = el("div", "key-spend");
+  for (const [w, name] of SPEND_WINDOWS) {
+    const x = k.spend[w] || {}, cost = x.calls ? fmtCost(x) : "";
+    const seg = el("span", "", el("span", "ks-when", t(name)));
+    seg.append(" " + (x.calls ? t("{n} tokens", { n: fmtN(x.tokens) }) + (cost ? " · " + cost : "") : "—"));
+    seg.title = t(x.calls === 1 ? "{n} call" : "{n} calls", { n: x.calls || 0 })
+      + (x.unpriced ? "\n" + t("{n} calls without a known price aren't in the cost", { n: x.unpriced }) : "");
+    line.append(seg);
+  }
+  return [line];
+}
+
 // gatewayLimitEditor stages a key's limit: nothing is sent until Save.
 function gatewayLimitEditor(k) {
   const d = gatewayLimit;
@@ -1336,7 +1375,7 @@ function gatewayLimitEditor(k) {
     || limitCost(d.cost) !== (kept.cost || 0) || d.cacheReads !== !!kept.cacheReads
     || (d.period === "days" && limitDays(d.days) !== kept.days)
     || (d.period === "hours" && limitHours(d.hours) !== kept.hours)
-    || (d.period === "account" && (d.account !== (kept.account || "") || d.accountWindow !== (kept.accountWindow || "")))
+    || (d.period === "account" && (d.account !== (kept.account || "") || d.accountWindow !== (kept.accountWindow || "") || limitPct(d.usedPct) !== (kept.usedPct || 0)))
     || !sameModels(d.models, kept.models);
   const fields = el("div", "klf");
   // the app's own menu, not a native select
@@ -1352,6 +1391,7 @@ function gatewayLimitEditor(k) {
     dl.hidden = d.period !== "days";
     hl.hidden = d.period !== "hours";
     al.hidden = d.period !== "account";
+    sl.hidden = d.period !== "account";
   };
   // the days of a cycle, shown for "every N days"
   const days = input(d.days, "10");
@@ -1378,6 +1418,13 @@ function gatewayLimitEditor(k) {
   paintAcct();
   const al = el("label", "klf-field klf-acct");
   al.append(el("span", "klf-name", t("Account window")), acct);
+  // an account limit's stop (pppuuu on Discord): the key is refused once
+  // the account's window is that much used, the rest left for its owner
+  const pct = input(d.usedPct, t("No stop"));
+  pct.setAttribute("aria-label", t("Stop at account use, %"));
+  pct.inputMode = "numeric";
+  const sl = el("label", "klf-field klf-days klf-stop");
+  sl.append(el("span", "klf-name", t("Stop at account use, %")), pct);
   paintPeriod();
   const tokens = input(d.tokens, t("No token cap"));
   tokens.setAttribute("aria-label", t("Token limit"));
@@ -1405,7 +1452,7 @@ function gatewayLimitEditor(k) {
   paintModels();
   const ml = el("label", "klf-field klf-models");
   ml.append(el("span", "klf-name", t("Models")), models);
-  fields.append(pl, dl, hl, al, tl, cl, ml);
+  fields.append(pl, dl, hl, al, tl, cl, sl, ml);
   // a key's limits (#2227), each a tab, when it has more than one or one
   // is being added: the editor is of one at a time
   let which = null;
@@ -1443,13 +1490,14 @@ function gatewayLimitEditor(k) {
     const bad = d.period === "days" && Number.isNaN(limitDays(d.days)) ? t("Days is a whole number from 1 to 3650")
       : d.period === "hours" && Number.isNaN(limitHours(d.hours)) ? t("Hours is a whole number from 1 to 8760")
       : d.period === "account" && !d.account ? t("Pick an account's window")
+      : d.period === "account" && Number.isNaN(limitPct(d.usedPct)) ? t("Stop at is a whole percent from 1 to 100")
       : Number.isNaN(limitTokens(d.tokens)) ? t("Tokens is a count, like 2000000 or 2M")
         : Number.isNaN(limitCost(d.cost)) ? t("The cost is US dollars, like 5 or 2.50") : "";
     err.textContent = bad;
     err.hidden = !bad;
     unsaved.hidden = !changed();
     // a limit being added has a cap to save
-    save.disabled = !!bad || !changed() || (n >= limits.length && !limitTokens(d.tokens) && !limitCost(d.cost));
+    save.disabled = !!bad || !changed() || (n >= limits.length && !limitTokens(d.tokens) && !limitCost(d.cost) && !(d.period === "account" && limitPct(d.usedPct)));
   };
   period.onclick = (e) => {
     e.preventDefault();
@@ -1512,9 +1560,10 @@ function gatewayLimitEditor(k) {
   hours.oninput = () => { d.hours = hours.value; update(); };
   tokens.oninput = () => { d.tokens = tokens.value; update(); };
   cost.oninput = () => { d.cost = cost.value; update(); };
+  pct.oninput = () => { d.usedPct = pct.value; update(); };
   cb.onchange = () => { d.cacheReads = cb.checked; update(); };
   const close = () => { gatewayLimit = null; renderGatewayKeys(); };
-  for (const i of [days, hours, tokens, cost]) i.onkeydown = (e) => {
+  for (const i of [days, hours, tokens, cost, pct]) i.onkeydown = (e) => {
     e.stopPropagation();
     if (e.key === "Escape") close();
     else if (e.key === "Enter" && !save.disabled) save.click();
@@ -1524,8 +1573,9 @@ function gatewayLimitEditor(k) {
   save.onclick = async () => {
     if (save.disabled) return;
     save.disabled = true;
-    const tk = limitTokens(d.tokens), c = limitCost(d.cost);
-    const limit = tk || c ? { period: d.period, tokens: tk, cost: c, cacheReads: d.cacheReads } : null;
+    const tk = limitTokens(d.tokens), c = limitCost(d.cost), stop = d.period === "account" ? limitPct(d.usedPct) : 0;
+    const limit = tk || c || stop ? { period: d.period, tokens: tk, cost: c, cacheReads: d.cacheReads } : null;
+    if (limit && stop) limit.usedPct = stop;
     if (limit && d.models.length) limit.models = d.models;
     if (limit && d.period === "days") limit.days = limitDays(d.days);
     if (limit && d.period === "hours") limit.hours = limitHours(d.hours);
@@ -1548,7 +1598,7 @@ function gatewayLimitEditor(k) {
   if (n < limits.length) {
     const off = el("button", "text", t(limits.length > 1 ? "Remove this limit" : "No limit"));
     off.title = t("Clears the caps; Save makes it");
-    off.onclick = () => { d.tokens = ""; d.cost = ""; tokens.value = ""; cost.value = ""; update(); };
+    off.onclick = () => { d.tokens = ""; d.cost = ""; d.usedPct = ""; tokens.value = ""; cost.value = ""; pct.value = ""; update(); };
     foot.append(off);
   }
   foot.append(cancel, save);

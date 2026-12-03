@@ -141,6 +141,17 @@ window.makerGroups = makerGroups;
 // agentGroups: an agent's model list's groups, the routing groups first:
 // by provider, as the list comes (its order), or by maker (makerGroups),
 // each group's models the newest first (elis_pina on X), unless ordered:
+// orderJoin is an agent's models after a drag in its Order view: the shown
+// as dragged, and each of the rest (hidden) right after the last shown of
+// its provider (its group: the routing groups as one), else after them
+// all, in the order they come, as provider.InOrder lists them once the
+// drag is saved. A model ticked next stands where the agent will list it.
+window.orderJoin = function (shown, rest) {
+  const last = new Map(shown.map((m, i) => [m.group, i])), at = shown.map((m) => [m]), end = [];
+  for (const m of rest) (last.has(m.group) ? at[last.get(m.group)] : end).push(m);
+  return [...at.flat(), ...end];
+};
+
 // an order the user dragged stays theirs, in every group. By maker, a
 // server of the user's own (Ollama, another magpie: m.server) keeps its
 // models under its name, after the routing groups (maohy915 on X)
@@ -217,4 +228,56 @@ window.modelProxyTag = function (c, p, id) {
   const tag = el("span", "badge mapi-tag mproxy-tag", modelProxyName(v));
   tag.title = t("Proxy: {proxy}", { proxy: modelProxyName(v) }) + "\n" + t("Right-click to change");
   c.append(tag);
+};
+
+// mediaChips: a provider editor's image or video models (drawIds,
+// filmIds), each ticked to be offered, a click unticking it into
+// draft[key] (hiddenDrawers, hiddenVideomakers). Here rather than in the
+// core: the editor waits for this file (advMod), as for its models' order.
+window.mediaChips = function (cls, ids, key, p, names) {
+  const chips = el("div", cls);
+  draft[key] ||= [...(p[key] || [])];
+  const shows = [];
+  for (const id of ids) {
+    const c = el("button", "mchip pick");
+    c.type = "button";
+    const n = names?.[id];
+    c.append(el("span", "", n || id));
+    if (n) c.title = id;
+    const show = () => { const on = !draft[key].includes(id); c.classList.toggle("on", on); c.setAttribute("aria-pressed", on); };
+    c.onclick = () => {
+      draft[key] = draft[key].includes(id) ? draft[key].filter((x) => x !== id) : [...draft[key], id];
+      show();
+    };
+    show();
+    shows.push(show);
+    // its right-click says what it makes, as a chat model's does: a
+    // video model its id doesn't name sat among the image models with
+    // no way to move it (iceloon on X)
+    if (p.marksKinds) {
+      const tag = () => kindTag(c, modelKindNow(p, id));
+      tag();
+      c.oncontextmenu = (e) => {
+        e.preventDefault();
+        const again = agentMenu?.anchor === c || protoMenu?.anchor === c;
+        closeAgentMenu(); closeProtoMenu();
+        again || openRowMenu(c, [kindAct(c, p, id, tag)], { x: e.clientX, y: e.clientY });
+      };
+    }
+    chips.append(c);
+  }
+  if (ids.length < 2) return chips;
+  // every one ticked or none, as the chat models' (jimlee0824v2 on X:
+  // ~35 image models unticked one by one)
+  const box = el("div", "models"), bulk = el("div", "mbulk");
+  const set = (off) => { draft[key] = [...draft[key].filter((x) => !ids.includes(x)), ...off]; shows.forEach((f) => f()); };
+  const allOn = el("button", "text action", t("Select all"));
+  allOn.type = "button";
+  allOn.onclick = () => set([]);
+  const allOff = el("button", "text action", t("Select none"));
+  allOff.type = "button";
+  allOff.onclick = () => set(ids);
+  bulk.append(allOn, allOff);
+  box.append(bulk, chips);
+  return box;
 };

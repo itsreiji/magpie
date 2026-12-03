@@ -868,6 +868,25 @@ type pluginPartnerJSON struct {
 	Langs    []string          `json:"langs,omitempty"`
 	Website  string            `json:"website,omitempty"`
 	SiteHost string            `json:"siteHost,omitempty"`
+	// New is a partner Discover hasn't shown the user yet, whose plugin
+	// they don't have: Plugins in the sidebar says so (provider.PartnerNoticed)
+	New bool `json:"new,omitempty"`
+}
+
+// pluginPartners are the Plugins page's partners listed now, each new
+// until Discover has shown it, unless its plugin is installed already.
+func pluginPartners() []pluginPartnerJSON {
+	pps := provider.PluginPartners()
+	if len(pps) == 0 {
+		return nil
+	}
+	installed := plugin.Load().Plugins
+	out := make([]pluginPartnerJSON, 0, len(pps))
+	for _, pa := range pps {
+		have := slices.ContainsFunc(installed, func(e plugin.Entry) bool { return plugin.PackageName(e.Spec) == pa.Plugin })
+		out = append(out, pluginPartnerJSON{ID: pa.ID, Name: pa.Name, Plugin: pa.Plugin, Icon: pa.Icon, Notes: pa.Notes, Langs: pa.Langs, Website: pa.Website, SiteHost: pa.SiteHost, New: !have && !provider.PartnerNoticed(pa.ID)})
+	}
+	return out
 }
 
 type gatewayJSON struct {
@@ -1869,9 +1888,7 @@ func providersState() providersJSON {
 		vendor, keyRegions := presetAccessKey(pr)
 		s.Presets = append(s.Presets, presetJSON{PresetDef: pr, Added: have[pr.ID], ZhipuTeam: team, AccessKey: vendor != "", AccessKeyVendor: vendor, AccessKeyRegions: keyRegions, Vertex: pr.ID == provider.VertexPreset, OwnClient: presetOwnClient(pr)})
 	}
-	for _, pa := range provider.PluginPartners() {
-		s.PluginPartners = append(s.PluginPartners, pluginPartnerJSON{ID: pa.ID, Name: pa.Name, Plugin: pa.Plugin, Icon: pa.Icon, Notes: pa.Notes, Langs: pa.Langs, Website: pa.Website, SiteHost: pa.SiteHost})
-	}
+	s.PluginPartners = pluginPartners()
 	cat, models := provider.CatalogGroups()
 	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: models, Calls: []gateway.Call{}, Groups: []gwGroupJSON{}}
 	s.Gateway.LAN = settings.Shared().LAN || s.Gateway.OnNetwork
@@ -2424,6 +2441,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// the provider's (#474)
 			Account string   `json:"account"`
 			Allow   []string `json:"allow"`
+			// Offered, for accountmodels: every model the picker showed,
+			// kept as what the list was picked from (AccountModelsSeen)
+			Offered []string `json:"offered"`
 			// Agent, for agentaccount: the agent Account is set for, ""
 			// for every one (nb5p on Discord)
 			Agent string `json:"agent"`
@@ -3028,7 +3048,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				// each account's own models are set on their own, with
 				// accountmodels
 				if old != nil {
-					in.AccountModels, in.AccountModelsAll = old.AccountModels, old.AccountModelsAll
+					in.AccountModels, in.AccountModelsAll, in.AccountModelsSeen = old.AccountModels, old.AccountModelsAll, old.AccountModelsSeen
 				}
 				// and their usage caps, with accountcap and windowcap, their
 				// limits on requests at once, with accountconcurrency, and
@@ -3375,7 +3395,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 			agent.SyncCatalogSoon()
 		case "accountmodels":
-			if err := provider.SetAccountModels(in.ID, req.Account, req.Allow); err != nil {
+			if err := provider.SetAccountModels(in.ID, req.Account, req.Allow, req.Offered...); err != nil {
 				fail(rw, err)
 				return
 			}
@@ -3894,7 +3914,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			forgetSelectedLogins(rw, r)
 			return
 		}
-		var in struct{ Agent, User string }
+		var in struct {
+			Agent, User string
+			// Hours is how long an account turned off stays off, 0 for
+			// until it is turned on again (infiniter on Discord)
+			Hours float64
+		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
@@ -3915,7 +3940,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		case "forget":
 			change = func() error { return provider.ForgetLogin(in.Agent, in.User) }
 		case "on", "off":
-			change = func() error { return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on") }
+			change = func() error {
+				if r.PathValue("action") == "off" && in.Hours > 0 {
+					return provider.SetLoginOffFor(in.Agent, in.User, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+				}
+				return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on")
+			}
 		case "access-only", "renewed":
 			// kept access token only, never renewed (EastonXvii on X), or
 			// renewed by magpie again
@@ -4025,6 +4055,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// a key's own account's access key (action accesskey): a
 			// blank Secret keeps the saved one for the same ID
 			AccessKeyID, Secret string
+			// Hours is how long a key turned off stays off, 0 for until
+			// it is turned on again (infiniter on Discord), as login/off
+			Hours float64
 		}
 		var added, had, removed int
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -4075,7 +4108,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// account's (key_access_key.go)
 			err = provider.SetKeyAccessKey(in.ID, in.Ref, in.AccessKeyID, in.Secret, in.Clear)
 		case "on", "off":
-			moved, err = agent.Reseat(func() error { return provider.SetKeyOn(in.ID, in.Ref, r.PathValue("action") == "on") })
+			moved, err = agent.Reseat(func() error {
+				if r.PathValue("action") == "off" && in.Hours > 0 {
+					return provider.SetKeyOffFor(in.ID, in.Ref, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+				}
+				return provider.SetKeyOn(in.ID, in.Ref, r.PathValue("action") == "on")
+			})
 		default:
 			http.NotFound(rw, r)
 			return

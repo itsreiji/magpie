@@ -110,11 +110,12 @@ func ServerHub(name string, direct bool) (*Result, error) {
 // another machine (a WSL distro under NAT, a computer on the LAN).
 func (l *Library) hubServerFor(t *Target) *Server {
 	base := strings.TrimRight(gatewayOf(t), "/")
-	s := &Server{Name: HubEntry, Transport: "http", URL: base + gateway.HubMCPPath + url.PathEscape(t.Agent.ID)}
+	id := hubID(t) // twins share one (twins.go)
+	s := &Server{Name: HubEntry, Transport: "http", URL: base + gateway.HubMCPPath + url.PathEscape(id)}
 	if k := agent.KeyAt(base); k != gateway.Token {
 		s.Headers = map[string]string{"Authorization": "Bearer " + k}
 	}
-	ss := l.hubServers(t.Agent.ID)
+	ss := l.hubServers(id)
 	s.CallTimeout = hubEntryCall(ss)
 	// the hub's tools/list waits up to gateway.HubListWait for servers
 	// still starting, which agents' own bounds for the start are under:
@@ -208,6 +209,7 @@ const (
 	hubTaken      = "taken"      // a library server is called magpie
 	hubOwn        = "own"        // the agent has an entry called magpie of its own
 	hubUnreadable = "unreadable" // its MCP file could not be read
+	hubCommands   = "commands"   // it runs only servers it starts as a command (Claude Science)
 )
 
 // hubFor is the hub's entry for t, or nil and why it isn't given one: the
@@ -232,6 +234,11 @@ func (l *Library) hubFor(t *Target, a *Applied, entries map[string]map[string]an
 // whether or not any server is ticked for it yet: reachNow asks it before
 // Turn all on gives an agent its first server.
 func (l *Library) hubWhy(t *Target, a *Applied, entries map[string]map[string]any, hs *Server) string {
+	// Claude Science keeps a remote server in its own database
+	// (science.go): every server is its own entry
+	if t.MCP.Format == fmtScience {
+		return hubCommands
+	}
 	// Claude Desktop takes a remote server only in magpie's profile,
 	// which goes when it leaves magpie's gateway: the servers it runs
 	// stay in its own file, each in its own entry
@@ -952,14 +959,30 @@ func (b *backend) call(ctx context.Context, tool string, args json.RawMessage, m
 	if meta != nil {
 		params["_meta"] = meta
 	}
-	m, err := c.ask(ctx, "tools/call", params)
-	if err != nil {
-		return nil, err
+	for round := 0; ; round++ {
+		m, err := c.ask(ctx, "tools/call", params)
+		if err != nil {
+			return nil, err
+		}
+		if m.Error != nil {
+			return nil, fmt.Errorf("%s (%d)", m.Error.Message, m.Error.Code)
+		}
+		// a server of the versions with no initialize asks for input in
+		// its result, and is asked the call again, under a new id, with
+		// the answers and its state (spec basic/patterns/mrtr.mdx)
+		r := inputRequiredOf(m.Result)
+		if r == nil {
+			return asBefore(m.Result), nil
+		}
+		if round == maxInputRounds {
+			return nil, fmt.Errorf("it asked for input %d times and didn't answer", round+1)
+		}
+		answers, err := r.answer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		params = r.again(params, answers)
 	}
-	if m.Error != nil {
-		return nil, fmt.Errorf("%s (%d)", m.Error.Message, m.Error.Code)
-	}
-	return m.Result, nil
 }
 
 // healthErr is a check's finding as the hub tells an agent.
@@ -994,7 +1017,7 @@ func healthErr(h ServerHealth) error {
 	case h.Why == "novar":
 		s = h.Detail + " isn't set where magpie runs"
 	case h.Why == "version":
-		s = "it speaks only MCP " + h.Detail + ", which magpie's router doesn't speak yet: make it direct in magpie's Library (magpie library mcp router <name> direct), so each agent connects to it itself"
+		s = "it speaks only MCP " + h.Detail + ", which magpie doesn't speak yet: make it direct in magpie's Library (magpie library mcp router <name> direct), so each agent connects to it itself"
 	default:
 		s = h.Detail
 	}
@@ -1021,22 +1044,43 @@ func dialHub(ctx context.Context, s *Server, changed func()) (hubConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := c.ask(ctx, "initialize", hubInitParamsAt(mcpProtocol))
-	if v := versionAsked(m, mcpProtocol); err == nil && v != "" {
-		m, err = c.ask(ctx, "initialize", hubInitParamsAt(v))
+	o := checkOpening("", map[string]any{"elicitation": map[string]any{}})
+	if s.Transport == "stdio" {
+		o.key = stdioKey(s, "")
 	}
-	if err == nil && m.Error != nil {
-		err = healthErr(*initError(m))
-	}
-	if err != nil {
+	op, h := openServer(ctx, o, func(ctx context.Context, _ int, method string, params any) (*rpcMsg, *ServerHealth) {
+		if s.Transport != "stdio" && method == "server/discover" {
+			// an SSE server is one of the versions before 2026-07-28: the
+			// versions after have no such transport
+			return nil, nil
+		}
+		m, err := c.ask(ctx, method, params)
+		if err != nil {
+			h := failed("dial", err.Error())
+			return nil, &h
+		}
+		return m, nil
+	})
+	if h != nil {
 		c.close()
-		return nil, err
+		return nil, healthErr(*h)
+	}
+	if op.md != nil {
+		// no session to open; the server is told what magpie is with
+		// each request, and tells of its tools changing on a listen of
+		// its own (spec basic/patterns/subscriptions.mdx)
+		c.md = op.md
+		c.says = saysOf(op.md.result)
+		if l := op.md.listen("magpie-listen"); l != nil {
+			_ = c.send(ctx, l)
+		}
+		return c, nil
 	}
 	if err := c.send(ctx, initializedNote); err != nil {
 		c.close()
 		return nil, err
 	}
-	c.says = saysOf(m.Result)
+	c.says = saysOf(op.init.Result)
 	return c, nil
 }
 
@@ -1148,6 +1192,9 @@ type streamConn struct {
 	stopped func()
 	once    sync.Once
 	says    serverSays
+	// md: a command of the versions with no initialize, told what magpie
+	// is with each request (mcp_modern.go)
+	md *modern
 }
 
 // read takes one message off the stream: a reply is its request's, a
@@ -1184,6 +1231,9 @@ func (c *streamConn) ask(ctx context.Context, method string, params any) (*rpcMs
 		return nil, err
 	}
 	defer c.w.drop(id)
+	if c.md != nil {
+		params = c.md.params(params)
+	}
 	if err := c.send(ctx, request(id, method, params)); err != nil {
 		if gone := c.w.err(); gone != nil {
 			return nil, gone
@@ -1374,7 +1424,7 @@ func dialHTTP(ctx context.Context, s *Server) (*httpConn, error) {
 		return nil, healthErr(*bad)
 	}
 	c.hub = true
-	if h := c.initialize(ctx, c.initializeAt(1, mcpProtocol)); h != nil {
+	if h := c.initialize(ctx); h != nil {
 		return nil, healthErr(*h)
 	}
 	hc := &httpConn{c: c}
@@ -1396,6 +1446,13 @@ func (h *httpConn) ask(ctx context.Context, method string, params any) (*rpcMsg,
 		session := h.c.session
 		h.c.mu.Unlock()
 		m, bad := h.c.call(ctx, id, request(id, method, params))
+		if bad == nil && m.Error != nil && m.Error.Code == codeHeaderMismatch && method == "tools/call" && try == 0 {
+			// its headers for a tool's arguments weren't the ones it
+			// takes: its tools are listed again, for theirs, and the call
+			// asked again (streamable-http.mdx, "Server Behavior")
+			h.relist(ctx)
+			continue
+		}
 		if bad == nil {
 			// a token renewed and taken is one to renew again next time
 			// it runs out
@@ -1416,7 +1473,7 @@ func (h *httpConn) ask(ctx context.Context, method string, params any) (*rpcMsg,
 			h.c.mu.Unlock()
 			var again *ServerHealth
 			if same {
-				again = h.c.initialize(ctx, h.c.initializeAt(1, mcpProtocol))
+				again = h.c.initialize(ctx)
 			}
 			h.reopen.Unlock()
 			if again != nil {
@@ -1425,6 +1482,30 @@ func (h *httpConn) ask(ctx context.Context, method string, params any) (*rpcMsg,
 			continue
 		}
 		return nil, healthErr(*bad)
+	}
+}
+
+// relist lists a server's tools again, for the arguments each takes as
+// headers (httpSession.headerTools).
+func (h *httpConn) relist(ctx context.Context) {
+	cursor := ""
+	for page := 0; page < maxToolPages; page++ {
+		var params any
+		if cursor != "" {
+			params = map[string]any{"cursor": cursor}
+		}
+		id := int(h.ids.Add(1))
+		m, bad := h.c.call(ctx, id, request(id, "tools/list", params))
+		if bad != nil || m.Error != nil {
+			return
+		}
+		var r struct {
+			NextCursor string `json:"nextCursor"`
+		}
+		if json.Unmarshal(m.Result, &r) != nil || r.NextCursor == "" || r.NextCursor == cursor {
+			return
+		}
+		cursor = r.NextCursor
 	}
 }
 

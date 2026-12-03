@@ -2931,7 +2931,9 @@ func (s *Server) geminiCount(w http.ResponseWriter, model string, body []byte) {
 func (s *Server) geminiModels(w http.ResponseWriter, r *http.Request) {
 	models := []map[string]any{}
 	for _, e := range catalogFor(r) {
-		models = append(models, geminiModel(e.ID, e.Name))
+		// its description what its name doesn't say (#8645), not the
+		// name again
+		models = append(models, geminiModel(e.ID, e.Name, provider.ViaNote(e, e.Name)))
 	}
 	writeJSON(w, 200, map[string]any{"models": models})
 }
@@ -4285,7 +4287,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// the group's reviewer (provider.Group.Review, review.go): another
 	// member's answer is held for it to read while one of its candidates
 	// is left, and a turn whose answer it sent back goes to it first
-	reviewer, reviewKey, reviewTurnN := "", "", 0
+	reviewer, reviewKey, reviewTurnN, reviewOpen := "", "", 0, ""
+	reviewAnswer, reviewStalled := false, false
 	var reviewReq *Request
 	if isGroup && g.Review != "" && !wantWhole && reviews(from) && !ownReview(r) {
 		reviewReq = ruleReq
@@ -4295,14 +4298,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if reviewReq != nil {
 			key := ruleKey(g, r.Header, reviewReq)
 			turn, _, at := turnBegun(reviewReq)
-			now := time.Now()
-			if redone(key, turn, now) {
+			open := turnOpening(reviewReq, at)
+			t := reviewedOf(key, turn, open, time.Now())
+			if t.redo {
 				cands = reviewerFirst(cands, 0, g.Review)
+			} else {
+				// only a turn of work is reviewed, and a turn once: an
+				// answer to a question streams as it comes. A turn of
+				// many steps is checked once for a stall, its next
+				// reply held whole whatever it is
+				reviewAnswer = turnResults(reviewReq, at) >= reviewLeast && !t.answer
+				reviewStalled = turnRounds(reviewReq, at) >= reviewStall && !t.stall
 			}
-			// only a turn of work is reviewed, and a turn once: an
-			// answer to a question streams as it comes
-			if turnResults(reviewReq, at) >= reviewLeast && !reviewedIn(key, turn, now) {
-				reviewer, reviewKey, reviewTurnN = g.Review, key, turn
+			if reviewAnswer || reviewStalled {
+				reviewer, reviewKey, reviewTurnN, reviewOpen = g.Review, key, turn, open
 			}
 		}
 	}
@@ -4615,6 +4624,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// error halfway to go to the next candidate (#2274)
 		hw.wantWhole = (wantWhole || reviewed) && !pass
 		hw.review = reviewed
+		hw.reviewCalls = reviewed && reviewStalled
 		// a group member's reply that said nothing at all goes to the
 		// next member while one is left (emptyEnded, #6712); the last
 		// one's goes as it came
@@ -5274,20 +5284,32 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		reviewedAs := ""
 		if hw.review && !hw.passing && hw.failure == 0 && hw.code() >= 200 && hw.code() < 300 && r.Context().Err() == nil {
 			// an answer that ends the turn, held whole: the reviewer reads
-			// it before the agent has it
-			if said, ok := finalAnswer(from, hw.held.Bytes()); ok {
-				redo, why, err := s.review(r.Context(), reviewReq, said, reviewer, reviewRoom(cands, reviewer))
+			// it before the agent has it. Or the next step of a long
+			// turn's work, read for a stall
+			var ask *Request
+			what, sentBack := "", ""
+			said, final := finalAnswer(from, hw.held.Bytes())
+			switch {
+			case final && reviewAnswer:
+				ask, what, sentBack = reviewFor(reviewReq, said, reviewRoom(cands, reviewer)), reviewedAnswer, reviewRedo
+			case reviewStalled:
+				if step, ok := stepOf(from, hw.held.Bytes()); ok {
+					ask, what, sentBack = stallFor(reviewReq, step, reviewRoom(cands, reviewer)), reviewedStall, reviewStuck
+				}
+			}
+			if ask != nil {
+				redo, why, err := s.review(r.Context(), ask, reviewer)
 				switch {
 				case err != nil:
-					// not counted: a later answer of the turn is reviewed
+					// not counted: a later reply of the turn is read
 					reviewedAs = "unreviewed"
 				case redo:
 					reviewedAs = "redo"
-					hw.failure, hw.failMsg = http.StatusBadGateway, reviewRedo+": "+why
-					noteReviewed(reviewKey, reviewTurnN, true, time.Now())
+					hw.failure, hw.failMsg = http.StatusBadGateway, sentBack+": "+why
+					noteReviewed(reviewKey, reviewTurnN, reviewOpen, what, true, time.Now())
 				default:
 					reviewedAs = "approved"
-					noteReviewed(reviewKey, reviewTurnN, false, time.Now())
+					noteReviewed(reviewKey, reviewTurnN, reviewOpen, what, false, time.Now())
 				}
 			}
 		}
@@ -6701,6 +6723,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// member's reasoning is held again (holdsThinking, #4512)
 			s.thoughtRefused(c)
 		}
+		// its provider passes errors on as they come (errors=pass): the
+		// others weren't asked for that, not for the error itself, and the
+		// Routing page says so (Boss_Xiaoyin on X: a Token Harbor key's
+		// spent allowance read as "an error another account wouldn't fix")
+		try.Passed = pass && !last && try.Fail != ""
 		s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 		break
 	}
@@ -6880,6 +6907,16 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		r, model = r.WithContext(p.Via(provider.WithModel(ctx, p.ID, m))), m
 		noteMember(w, r, p, model)
 	}
+	// Mistral's Responses API, for a Studio key alone: the key's kind is
+	// asked of whoami for a Responses request, as a Chat one asks it, and
+	// a request with more images than Mistral takes goes on Chat, where
+	// the oldest are left out (mistral_responses.go)
+	if from == provider.Responses && p.MistralResponses() {
+		p.MistralKindAsked(r.Context())
+		if mistralImagesOver(body) {
+			p.Responses = ""
+		}
+	}
 	// a backend that only streams gets a non-streaming request translated
 	// (the provider is always streamed on that path) rather than relayed,
 	// except a plugin's on Responses, which is relayed streamed and given
@@ -6989,6 +7026,11 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		// nothing tells magpie what to learn from. They go as functions
 		// from the first ask.
 		grok := p.Account != nil && p.Account.Agent == "copilot" && grokModel(model)
+		// Mistral's, which takes functions alone, by its schema: any other
+		// tool goes the same way (mistral_responses.go)
+		if p.MistralResponses() {
+			return mistralToolsOff(body)
+		}
 		if !grok && s.fits(p.ID, customToolRefused(model), from) {
 			return false
 		}
@@ -7000,8 +7042,10 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	// and input items a model turned away before (input_kinds.go: a
 	// subagent's agent_message to a server that knows OpenAI's first
 	// items alone)
+	// Mistral's takes those first items alone from the first ask
+	// (mistral_responses.go)
 	itemsOff := func() bool {
-		return from == provider.Responses && !inCompaction(r.Context()) && !s.fits(p.ID, inputKindsRefused(model), from) && hasOtherItem(body)
+		return from == provider.Responses && !inCompaction(r.Context()) && (p.MistralResponses() || !s.fits(p.ID, inputKindsRefused(model), from)) && hasOtherItem(body)
 	}
 	if relay && !keep && itemsOff() {
 		relay, ownAPI = false, true
@@ -7543,7 +7587,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	}
 	if provider.OpenCodeURL(req.URL.String()) {
 		if zenFree {
-			// only what OpenCode 2.2.5 sends its gateway: an agent's own
+			// only what OpenCode 2.4.4 sends its gateway: an agent's own
 			// headers (Claude Code's x-stainless-*, Codex's originator)
 			// would mark the request as not OpenCode's (#3491)
 			kept := http.Header{}
@@ -7641,6 +7685,12 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// a turn goes zstd-compressed, as Codex's own client sends it;
 		// sent plain, ChatGPT answered a 1.1 MB one 503 (ylorn on X)
 		sent = provider.CodexCompressed(req, body)
+	}
+	if provider.OpenCodeURL(req.URL.String()) {
+		// gzipped, as OpenCode 2.4.3 and later send their gateway every
+		// body: a plain one under 2.4's User-Agent is no OpenCode's
+		// (opencode_gzip.go; CorrectRoad on X)
+		sent = provider.OpenCodeCompressed(req, body)
 	}
 	// the bytes go on the wire whether the vendor answers or not, counted
 	// for the request's ledger row (#4456)
@@ -7879,13 +7929,16 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// the name it goes out as, for ${modelProvider} and ${modelName} in
 	// the user's headers (modelparts.go)
 	r = r.WithContext(provider.WithSentName(r.Context(), p.ID, upstream))
-	if proto == provider.Chat {
+	if proto == provider.Chat || proto == provider.Responses {
 		body = withMistralCacheKey(p, r.Header, body)
 	}
 	if proto == provider.Responses {
 		// Claude's blocks magpie gave a Responses client go back to Claude
 		// alone; to this API the item is its summary, as before
 		body = withoutClaudeSeals(body)
+		// and Mistral's takes only the values its schema has room for
+		// (mistral_responses.go)
+		body = mistralResponsesFit(p, body)
 	}
 	// a Messages client that asked for one body, of a remote magpie:
 	// asked streamed, so a proxy in front of it (a Cloudflare Tunnel's 524
@@ -10479,7 +10532,7 @@ func mistralAffinity(p provider.Provider, in http.Header, session string) string
 	return hex.EncodeToString(sum[:16])
 }
 
-// withMistralCacheKey gives a Chat body bound for Mistral the
+// withMistralCacheKey gives a Chat or Responses body bound for Mistral the
 // prompt_cache_key Mistral routes a conversation by to where its prompt is
 // cached (daoche_wuzui on X: poor cache hits). The key is a hash of the
 // session or conversation, never the id itself, and a key the client sent,
@@ -11506,7 +11559,13 @@ func buildFor(p provider.Provider, proto provider.Protocol, r *Request, model st
 		c.signer = p.ID
 		r = &c
 	}
-	return build(proto, r, model, buildHost(p), p.RejectsTemperature(model))
+	out, err := build(proto, r, model, buildHost(p), p.RejectsTemperature(model))
+	if err == nil && proto == provider.Responses {
+		// Mistral's takes only the values its schema has room for
+		// (mistral_responses.go)
+		out = mistralResponsesFit(p, out)
+	}
+	return out, err
 }
 
 func build(proto provider.Protocol, r *Request, model, host string, rejectTemp bool) ([]byte, error) {

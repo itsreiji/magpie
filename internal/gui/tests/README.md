@@ -6,6 +6,15 @@ in all five languages at 1100px and 420px on Chromium and WebKit (#6635).
 `model-context-tooltip.test.cjs` runs the production model-list insertion
 without a browser, including unknown windows and existing tooltip text.
 
+`media-select-all.test.cjs` checks that a provider editor's Image models
+and Video models each have the chat models' Select all / Select none row
+(jimlee0824v2 on X: ~35 image models unticked one by one), in the same
+classes and computed style. Select none unticks only its own list, Select
+all ticks it back, Save writes hiddenDrawers / hiddenVideomakers, a hidden
+id the list no longer has stays hidden, and a list of one has no row. In
+all five languages at 1000px and 360px on Chromium and WebKit; the API is
+faked, and `MAGPIE_ASSETS` selects older assets to see it fail.
+
 `routing-codex-own-quota.test.cjs` draws Routing's Accounts and keys with a
 turn on Codex's own sign-in (kdEdw5K1b842289 on X: "what's left not known
 yet" while Usage showed the week) and checks the row shows the Usage card's
@@ -877,9 +886,25 @@ the row at 900px and 560px. English and Chinese, Chromium and WebKit.
 `agent-suffix.test.cjs` checks an agent's own "Provider in model names" in
 its Details (KillTry27355 on X): it reads "As in Settings · Off" while every
 agent's is Off, On posts `settings/agent-suffix` with `{agent, mode: "on"}`
-and then reads On, the first item posts `mode: ""` back, an agent whose list
+and then reads On, Model IDs as names posts `mode: "id"` and reads so
+(#8645), the first item posts `mode: ""` back, an agent whose list
 takes no names of magpie's (noNames) has no such row, and the page doesn't
 scroll sideways at 1180px and 390px. Every language, Chromium and WebKit.
+
+`id-names.test.cjs` checks Settings › General › Advanced › "Model IDs as
+names" (模型名用模型 ID, #8645): Off while the fold is closed, On posts
+`settings/plain-names` with `mode: "id"` and leaves no way of "Provider in
+model names" lit, Off posts the mode that row had (`own`), a pick in that row
+turns it off, the fold stays open through the redraw and opens by itself when
+it is saved on, no click scrolls the page, and the row fits at 900px and
+560px. Every language, Chromium and WebKit.
+
+`model-same-name-tell.test.cjs` checks that models named alike say what
+tells them apart (sunset on Discord) in a model picker and on the Routing
+page, and that a provider editor's chips say the raw model id after a name
+that doesn't say it (#8645: Hy4 is hy4std), which tells the alike apart too,
+none after one that does but for case and spelling, and an id too long for
+a narrow editor cut short inside its chip.
 
 `bare-ids.test.cjs` checks Settings › Network and sharing › "Model ids
 without the provider" (love1sbug on X): off by default, On posts
@@ -2440,6 +2465,15 @@ on to zero, "Runs out in 3d at this pace" and the spend a day, a click (or
 Enter) enlarging the plot and another taking it back without moving the
 page, no curve for a key of one reading, and the allowances' Off taking it
 away, in Chinese and English, light and dark.
+
+`segs-contrast.test.cjs` reads every Off / On control on Settings › Privacy
+(big_yooooo on X: in the dark theme the chosen side couldn't be told from
+the other). In dark the chosen option's thumb is lighter than its track by
+1.5:1 or more (it was darker, 1.14:1), in light it stands off by its edge,
+and its word reads at 4.5:1 and more strongly than the other's; the context
+card's look buttons and the import sheet's app tabs are read the same way.
+Light, dark and system dark, English and Chinese, Chromium and WebKit; the
+API is faked, `MAGPIE_ASSETS` selects older assets to see it fail.
 
 With Node.js and Playwright available, `make test-ui` manually runs the whole suite:
 every `internal/gui/tests/*.test.cjs`, discovered automatically. Files are
