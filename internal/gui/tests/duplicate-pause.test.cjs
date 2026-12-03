@@ -108,6 +108,28 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
 
+    test(`${engine} ${lang}: Duplicate carries per-key proxy policies`, async (t) => {
+      const source = {
+        ...relay,
+        keyList: [
+          { id: "key-primary", name: "Primary", masked: "sk-…1111", on: true, active: true },
+          { id: "key-spare", name: "Spare", masked: "sk-…2222", on: true },
+        ],
+        accountProxies: { "key-primary": "socks5://127.0.0.1:8301", "key-spare": "direct" },
+        keyProxyPools: { "key-primary": { poolIDs: ["pool-one", "pool-two"], allowLegacyFallback: true } },
+      };
+      const { page, errors, posts } = await open(t, [source, codex(false, true)], "Relay", ".editor .bar");
+      await page.locator(".editor .bar").getByRole("button", { name: w.dup, exact: true }).click();
+      await page.locator(".editor", { hasText: w.head }).waitFor();
+      const n = posts.length;
+      await page.locator(".editor .bar").getByRole("button", { name: w.add, exact: true }).click();
+      const saved = await posted(page, posts, n);
+      assert.equal(saved.action, "provider/save");
+      assert.deepEqual(saved.body.accountProxies, source.accountProxies);
+      assert.deepEqual(saved.body.keyProxyPools, source.keyProxyPools);
+      assert.deepEqual(errors, []);
+    });
+
     test(`${engine} ${lang}: the account Codex is signed in to pauses and resumes`, async (t) => {
       const { page, errors, posts } = await open(t, [codex(false, true)], "Codex", ".editor .acc");
       assert.equal(await page.locator(".editor .bar").getByRole("button", { name: w.dup, exact: true }).count(), 0, "a signed-in account has no Duplicate");

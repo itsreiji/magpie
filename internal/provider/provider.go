@@ -1887,6 +1887,16 @@ func AddCopy(p Provider, from string) (string, error) {
 		p.Key, p.KeyName, p.KeyProtocol, p.KeyWeight, p.KeyPlan = src.Key, src.KeyName, src.KeyProtocol, src.KeyWeight, src.KeyPlan
 		p.Keys = slices.Clone(src.Keys)
 		p.Routing, p.Sink, p.Affinity = src.Routing, src.Sink, src.Affinity
+		if p.AccountProxies == nil {
+			p.AccountProxies = maps.Clone(src.AccountProxies)
+		}
+		if p.KeyProxyPools == nil {
+			p.KeyProxyPools = make(map[string]settings.PoolBinding, len(src.KeyProxyPools))
+			for id, binding := range src.KeyProxyPools {
+				binding.PoolIDs = slices.Clone(binding.PoolIDs)
+				p.KeyProxyPools[id] = binding
+			}
+		}
 		// the balance token belongs to the account the keys sign in to, so it
 		// comes with them. A copy pasted its own key is another account
 		// (zhonglin on X): inheriting from's token would ask from's account

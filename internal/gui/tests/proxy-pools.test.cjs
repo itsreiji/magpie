@@ -6,7 +6,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const assets = path.resolve(__dirname, "../assets");
+const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const keyID = "upstream-key-1";
 const keyName = "Primary upstream account key for the failover-sensitive service";
 const routeName = "Primary route for the failover-sensitive service";
@@ -15,10 +15,10 @@ const provider = {
   models: [{ id: "chat", name: "Chat", on: true }], agents: [], fallback: [], headers: {}, key: { set: true, masked: "sk-…1234" },
   keyList: [{ id: keyID, name: keyName, masked: "sk-…1234", on: true, active: true }], proxy: "", accountProxies: {}, keyProxyPools: {},
 };
-function fixture(lang, records, initialPools = []) {
+function fixture(lang, records, initialPools = [], initialBindings = provider.keyProxyPools) {
   let pools = [...initialPools];
   const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
-  const providerData = { providers: [{ ...provider }], presets: [], excluded: [], gateway: { running: true, window: true } };
+  const providerData = { providers: [{ ...provider, keyProxyPools: JSON.parse(JSON.stringify(initialBindings)) }], presets: [], excluded: [], gateway: { running: true, window: true } };
   return async (route) => {
     const req = route.request(), url = new URL(req.url()), json = (data, status = 200) => route.fulfill({ json: data, status });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:${JSON.stringify(lang)},theme:"light",web:true};` });
@@ -67,6 +67,41 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
 
+    test(`${engine} ${lang}: a late pool module cannot attach to a cancelled editor`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await (await browser.newContext({ viewport: { width: 1000, height: 760 }, reducedMotion: "reduce" })).newPage();
+      page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(60000);
+      const records = [], errors = [];
+      let releaseModule, moduleStarted;
+      const held = new Promise((resolve) => { releaseModule = resolve; });
+      const started = new Promise((resolve) => { moduleStarted = resolve; });
+      page.on("pageerror", (e) => errors.push(e.message));
+      const serve = fixture(lang, records);
+      await page.route("**/*", async (route) => {
+        if (new URL(route.request().url()).pathname === "/pools.js") {
+          moduleStarted();
+          await held;
+          return route.fulfill({ contentType: "text/javascript", body: await fs.readFile(path.join(assets, "pools.js")) });
+        }
+        return serve(route);
+      });
+      await page.goto("http://magpie.test/?view=providers");
+      await page.locator(".row.provider", { hasText: "Relay" }).first().click();
+      const advanced = page.locator(".editor details.advanced");
+      await advanced.waitFor({ state: "attached" });
+      if (!(await advanced.evaluate((e) => e.open))) await advanced.locator(":scope > summary").click();
+      await started;
+      await page.locator(".editor .bar button.ed-cancel").click();
+      await page.locator(".editor").waitFor({ state: "detached" });
+      releaseModule();
+      await page.waitForFunction(() => typeof window.providerPoolPicker === "function");
+      assert.deepEqual(errors, [], "the stale callback does not use the closed editor's draft");
+      await page.locator(".row.provider", { hasText: "Relay" }).first().click();
+      await page.locator(".provider-pool-picker").waitFor();
+      assert.deepEqual(errors, []);
+    });
+
     test(`${engine} ${lang}: create a pool and bind it to a provider key`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
@@ -106,11 +141,54 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const saveProvider = page.locator(".editor .bar").getByRole("button", { name: words[lang].save, exact: true });
     const savedRequest = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/provider/save" && r.request().method() === "POST");
     await saveProvider.click();
+    assert.deepEqual(errors, []);
     await savedRequest;
     const saved = records.find((r) => r.path === "/api/provider/save");
     assert(saved, "provider save request sent");
     assert.deepEqual(saved.body.keyProxyPools, { [keyID]: { poolIDs: ["pool-one"], allowLegacyFallback: false } });
     assert.deepEqual(errors, []);
+    });
+
+    test(`${engine} ${lang}: Cancel keeps the binding; Save clears its last pool`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await (await browser.newContext({ viewport: { width: 1000, height: 760 }, reducedMotion: "reduce" })).newPage();
+      page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(60000);
+      const records = [], errors = [];
+      const initialPools = [{ id: "pool-one", name: routeName, kind: "http", endpoint: "@saved-proxy", enabled: true, hasToken: false }];
+      const initialBindings = { [keyID]: { poolIDs: ["pool-one"], allowLegacyFallback: false } };
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/*", fixture(lang, records, initialPools, initialBindings));
+      await page.goto("http://magpie.test/?view=providers");
+      const openEditor = async () => {
+        await page.locator(".row.provider", { hasText: "Relay" }).first().click();
+        const advanced = page.locator(".editor details.advanced");
+        await advanced.waitFor({ state: "attached" });
+        if (!(await advanced.evaluate((e) => e.open))) await advanced.locator(":scope > summary").click();
+        const picker = page.locator(".provider-pool-picker");
+        await picker.waitFor();
+        return picker;
+      };
+      let picker = await openEditor();
+      await picker.locator(".provider-pool-entry button").last().click();
+      await page.locator(".editor .bar button.ed-cancel").click();
+      const discard = await page.evaluate(() => t("Discard"));
+      await page.getByRole("alertdialog").getByRole("button", { name: discard, exact: true }).click();
+      await page.locator(".editor").waitFor({ state: "detached" });
+      assert.equal(records.some((r) => r.path === "/api/provider/save"), false, "Cancel does not save draft changes");
+
+      picker = await openEditor();
+      await picker.locator(".provider-pool-entry button").last().click();
+      const savedRequest = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/provider/save" && r.request().method() === "POST");
+      await page.locator(".editor .bar").getByRole("button", { name: words[lang].save, exact: true }).click();
+      await savedRequest;
+      const saved = records.find((r) => r.path === "/api/provider/save");
+      assert.deepEqual(saved.body.keyProxyPools, {}, "the last removal sends an explicit empty binding map");
+
+      picker = await openEditor();
+      await page.waitForFunction((label) => [...document.querySelectorAll(".provider-pool-picker button")].some((b) => b.textContent.trim() === label && !b.disabled), words[lang].add);
+      assert.equal(await picker.locator(".provider-pool-entry").count(), 0, "the saved clear is reflected when the editor reopens");
+      assert.deepEqual(errors, []);
     });
 
     test(`${engine} ${lang}: adds a provider pool with one click`, async (t) => {

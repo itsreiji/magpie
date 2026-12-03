@@ -77,6 +77,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const more = page.locator(".editor .acct-proxies > .acct-proxy-more");
       await more.waitFor();
       const lines = () => page.locator(".editor .acct-proxy").evaluateAll((ls) => ls.map((l) => l.dataset.key));
+      assert(await page.locator(".editor .provider-pool-key").count() <= 50, "pool lines are folded, not rendered for all 300 keys");
 
       // folded: the first five and the two with a proxy of their own
       assert.deepEqual(await lines(), [0, 1, 2, 3, 4, 120, 200].map(idOf));

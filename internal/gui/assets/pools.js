@@ -898,8 +898,22 @@ function renderTraffic() {
 }
 
 function bindingFor(keyID) {
-  return draft.keyProxyPools?.[keyID] || { poolIDs: [], allowLegacyFallback: false };
+  return structuredClone(draft.keyProxyPools?.[keyID] || { poolIDs: [], allowLegacyFallback: false });
 }
+// Before this module loads there are no editable per-key proxy lines;
+// an omitted map makes the save API keep the saved legacy choices.
+window.keyProxySave = function (p, ed, body) {
+  if (!p?.keyList?.[1]) return true;
+  const own = accountProxiesOfDraft();
+  if (own.missing) {
+    const line = ed.querySelector(`.acct-proxy[data-key="${own.missing}"]`);
+    shown(line?.querySelector(".proxy-url"))?.focus(NO_SCROLL);
+    editorError(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.querySelector(".who")?.textContent || own.missing }), "warn");
+    return false;
+  }
+  body.accountProxies = own.map;
+  return true;
+};
 function commitBinding(keyID, binding) {
   draft.keyProxyPools = { ...(draft.keyProxyPools || {}) };
   if (binding.poolIDs.length || binding.allowLegacyFallback) draft.keyProxyPools[keyID] = binding;
@@ -907,12 +921,15 @@ function commitBinding(keyID, binding) {
 }
 window.providerPoolPicker = function (p, box) {
   if (!p?.keyList?.length) { box.remove(); return box; }
-  draft.keyProxyPools ||= JSON.parse(JSON.stringify(p.keyProxyPools || {}));
+  const items = p.keyList.map((k) => ({ k: k.id, name: k.name || k.masked, key: k.id, info: k }));
+  if (!box.parentElement.querySelector(":scope > .acct-proxies")) {
+    const legacy = proxyLines(items, t("Each key can go through a proxy of its own; Provider's proxy is the one above"), true);
+    if (legacy) box.before(legacy);
+  }
   box.classList.add("provider-pool-picker");
   const description = el("div", "hint", t("Ordered upstream pools for each provider API key. Empty means the existing proxy route."));
   box.append(description);
-  for (const key of p.keyList) {
-    const binding = bindingFor(key.id);
+  const lineOf = ({ info: key }) => {
     const line = el("div", "provider-pool-key");
     line.dataset.key = key.id;
     const label = el("div", "who", key.name || key.masked || key.id);
@@ -943,8 +960,11 @@ window.providerPoolPicker = function (p, box) {
       const warning = el("div", "hint", t("Legacy provider/account/global proxy choices stay saved; they are not used for this key unless fallback is enabled."));
       entries.append(fallback, warning);
     };
-    line.append(label, entries); box.append(line); redraw();
-  }
+    line.append(label, entries); redraw();
+    return line;
+  };
+  if (items.length > 1) box.append(proxyLines(items, "", true, { lineOf, own: (it) => !!draft.keyProxyPools?.[it.k], cls: "provider-pool-lines stack" }));
+  else box.append(lineOf(items[0]));
   if (!poolsLoaded) loadPools().then(() => {
     if (!box.isConnected) return;
     box.replaceChildren();
