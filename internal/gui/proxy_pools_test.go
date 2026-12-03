@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,32 @@ import (
 	"github.com/yetone/magpie/internal/pooldeploy"
 	"github.com/yetone/magpie/internal/settings"
 )
+
+func TestRelayPoolProbeRejectsRedirect(t *testing.T) {
+	for _, kind := range []string{"cloudflare", "vercel", "deno", "netlify"} {
+		t.Run(kind, func(t *testing.T) {
+			var redirected atomic.Bool
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/elsewhere" {
+					redirected.Store(true)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			}))
+			defer server.Close()
+			original := proxyRelayProbeClient
+			client := *original
+			client.Transport = server.Client().Transport
+			proxyRelayProbeClient = &client
+			t.Cleanup(func() { proxyRelayProbeClient = original })
+			_, err := probeProxyPool(context.Background(), settings.ProxyPool{Kind: kind, Endpoint: server.URL, Token: "secret-token"})
+			if redirected.Load() || err == nil {
+				t.Fatalf("redirect followed=%v, error=%v; want rejected redirect", redirected.Load(), err)
+			}
+		})
+	}
+}
 
 func TestRelayPoolProbeUsesAuthenticatedHead(t *testing.T) {
 	const token = "test-relay-token-that-is-not-written-to-response"

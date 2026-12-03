@@ -1510,6 +1510,7 @@ func Save(p Provider) error {
 	if p.IsVertex() && p.Vertex != nil && strings.TrimSpace(p.Vertex.BaseURL) != "" && strings.TrimSpace(p.Key) == "" {
 		return errors.New("a base URL is for an API key: Google credentials are sent only to Google's own address")
 	}
+	keyProxyPoolsProvided := p.KeyProxyPools != nil
 	p = normalize(p)
 	p.IconURL = "" // import-only: never stored
 	// where a picture came from goes only with that picture
@@ -1560,7 +1561,9 @@ func Save(p Provider) error {
 		p = accountSettings(Provider{ID: p.ID, Key: key, Hidden: hiddenAccount(p.ID), Quiet: quietAccount(p.ID), Tucked: tuckedAccount(p.ID)}, p)
 	} else {
 		p.AccountProxies = keyProxies(p) // a provider of keys proxies each key apart
-		p.KeyProxyPools = keyProxyPools(p)
+		if keyProxyPoolsProvided {
+			p.KeyProxyPools = keyProxyPools(p)
+		}
 		if subscriptionID(p.ID) && !stored(p.ID) {
 			// taken, it would hide that subscription once signed in
 			return fmt.Errorf("%q is the id of the %s subscription; pick another name", p.ID, p.ID)
@@ -2260,7 +2263,14 @@ func normalize(p Provider) Provider {
 	p.Key = strings.TrimSpace(p.Key)
 	p.Proxy = strings.TrimSpace(p.Proxy)
 	p.AccountProxies = normalAccountProxies(p.AccountProxies)
-	p.KeyProxyPools = normalKeyProxyPools(p.KeyProxyPools)
+	// Preserve a non-nil empty map so Save can distinguish an explicit clear
+	// from an omitted field before merging the stored provider settings.
+	if p.KeyProxyPools != nil {
+		p.KeyProxyPools = normalKeyProxyPools(p.KeyProxyPools)
+		if p.KeyProxyPools == nil {
+			p.KeyProxyPools = map[string]settings.PoolBinding{}
+		}
+	}
 	p.AccountModels = normalAccountModels(p.AccountModels)
 	p.AccountModelsAll = normalModelsAll(p.AccountModelsAll, p.AccountModels)
 	p.AccountModelsSeen = normalModelsSeen(p.AccountModelsSeen, p.AccountModels)

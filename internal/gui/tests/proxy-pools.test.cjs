@@ -53,6 +53,20 @@ const words = {
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of Object.keys(words)) {
+    test(`${engine} ${lang}: opens proxy pools from a deep link`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await (await browser.newContext({ viewport: { width: 1000, height: 760 }, reducedMotion: "reduce" })).newPage();
+      page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(60000);
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/*", fixture(lang, []));
+      await page.goto("http://magpie.test/?view=proxy-pools");
+      await page.locator("#proxyPoolsList").waitFor();
+      assert.equal(await page.locator('button[data-view="proxy-pools"]').getAttribute("aria-current"), "page");
+      assert.deepEqual(errors, []);
+    });
+
     test(`${engine} ${lang}: create a pool and bind it to a provider key`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());

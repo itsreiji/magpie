@@ -1,5 +1,12 @@
 # Proxy pools
 
+## Request timeout
+
+A leaf pool's `timeoutMS` is a whole-request deadline. It covers connection
+setup, response headers, and reads from the response body; for a stream, the
+deadline remains active until the body is closed. A response can therefore
+start successfully and still fail while being read if it exceeds this limit.
+
 ## Responsibilities and boundaries
 
 Magpie routes a request through its normal provider and upstream-credential candidate order. A pool binding belongs to an **upstream API key**, not to the caller's Gateway key. The selected key's policy is applied after key selection and before outbound dispatch. An unbound key keeps its existing proxy behavior. Pool routing does not select providers, rotate unrelated active pools, or change provider protocol/authentication.
@@ -31,7 +38,7 @@ Deno and Netlify relays also require an exact HTTPS origin allowlist, checked by
 
 The deployed scripts follow OmniRoute's: a Cloudflare Service Worker (`addEventListener("fetch")`, `body_part: "index.js"`, the secret as a `secret_text` binding, workers.dev enabled best effort) and a Vercel Edge Function (`runtime: "edge"`, the secret as an encrypted `MAGPIE_RELAY_TOKEN` env var, `vercel.json` rewriting every path to `/api/relay`). An authenticated `HEAD` without a target answers 204; a relay already deployed from OmniRoute answers 400 there, which also counts as reachable, while 401 fails. The Cloudflare form asks for the account ID, a Workers API token with Workers Scripts: Edit, and the Worker name. The Vercel form asks for exactly two inputs, the access token and the project name; an existing project of that name is reused, the env var is upserted, and Vercel SSO Deployment Protection is turned off (`ssoProtection: null`), because a protected deployment answers the health check with a 302 to Vercel's sign-in. Deno and Netlify are provisioned the same way and polled to readiness. Netlify buffers function responses and is not suitable for streaming. Deno Deploy is announced to sunset in April 2027. Deleting a pool removes only its local definition, never the cloud resource.
 
-Pool health checks do not toggle the enabled state. Conventional forward-proxy tests use a fixed HTTPS reachability destination; relay tests authenticate to the relay health path without sending provider credentials. A successful reachability test does not prove a vendor accepts the key, model, or provider protocol through that pool.
+Pool health checks do not toggle the enabled state. Conventional forward-proxy tests use a fixed HTTPS reachability destination; relay tests authenticate to the relay health path without sending provider credentials. Relay health checks reject redirects, so the relay token is not forwarded to a redirect destination. A successful reachability test does not prove a vendor accepts the key, model, or provider protocol through that pool.
 
 ## Verification
 

@@ -49,3 +49,16 @@ func TestClaudeTUIQuotedScreenKeepsLocalFailure(t *testing.T) {
 		t.Errorf("an explicit bridge status changed from 403 to %d", code)
 	}
 }
+
+func TestLocalDeadlineStreamStatusDoesNotBecomeRateLimit(t *testing.T) {
+	msg := "UP: connection lost mid-reply (context deadline exceeded)"
+	if code := streamStatus(msg); code != http.StatusBadGateway {
+		t.Fatalf("streamStatus(local pool deadline) = %d, want 502", code)
+	}
+	if got := failure(streamStatus(msg), []byte(msg)); got == failRate {
+		t.Fatalf("local pool deadline classified as %q", got)
+	}
+	if code := streamStatus("upstream rate limit exceeded"); code != http.StatusTooManyRequests {
+		t.Fatalf("streamStatus(upstream rate limit) = %d, want 429", code)
+	}
+}

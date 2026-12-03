@@ -291,7 +291,9 @@ func sanitizePoolRuntimeError(msg string) string {
 }
 
 var (
-	relayProbeClient   = &http.Client{Timeout: 10 * time.Second}
+	relayProbeClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	forwardProbeClient = &http.Client{Transport: Dispatch(&http.Transport{}), Timeout: 10 * time.Second}
 )
 

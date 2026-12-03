@@ -564,7 +564,9 @@ func handleProxyPoolDelete(rw http.ResponseWriter, r *http.Request) {
 }
 
 var proxyPoolProbe = probeProxyPool
-var proxyRelayProbeClient = &http.Client{Timeout: 10 * time.Second}
+var proxyRelayProbeClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
 
 func probeProxyPool(ctx context.Context, p settings.ProxyPool) (time.Duration, error) {
 	if p.Kind != "http" {

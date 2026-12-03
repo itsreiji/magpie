@@ -3,6 +3,7 @@ package settings
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateProxyPool(t *testing.T) {
@@ -97,5 +98,12 @@ func TestValidateGroupPoolAndLeafDefaults(t *testing.T) {
 		if err := checkProxyPools(bad); err == nil {
 			t.Errorf("accepted invalid pools: %+v", bad)
 		}
+	}
+}
+
+func TestEffectiveTimeoutHonorsConfiguredSixtySeconds(t *testing.T) {
+	pool := ProxyPool{TimeoutMS: 60000}
+	if got := EffectiveTimeout(pool); got != 60*time.Second {
+		t.Fatalf("EffectiveTimeout(%d ms) = %v, want %v", pool.TimeoutMS, got, 60*time.Second)
 	}
 }

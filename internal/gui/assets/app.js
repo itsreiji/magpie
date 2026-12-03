@@ -8303,13 +8303,6 @@ function accountProxyPicker(a, p) {
   ls.sort((x, y) => (y.active ? 1 : 0) - (x.active ? 1 : 0));
   return proxyLines(ls.map((l) => ({ k: l.user.toLowerCase(), name: accountShownOf(p, l.user), user: l.user })), ACCOUNT_PROXY_HINT);
 }
-// keyProxyPicker is accountProxyPicker for a provider's keys (Beyfish_Wang
-// on X: 不同 key 走不同的代理), each by its fingerprint, named as the
-// Accounts list names it. null for a provider with one key.
-const KEY_PROXY_HINT = "Each key can go through a proxy of its own; Provider's proxy is the one above";
-function keyProxyPicker(p) {
-  return proxyLines((p?.keyList || []).map((k) => ({ k: k.id, name: k.name || k.masked, key: k.id, info: k })), KEY_PROXY_HINT, true);
-}
 // proxyLines: a line for each account or key, keys folded as keyFold
 // does (@NetRozee on X); a key not drawn keeps its proxy.
 // A key's own price rate draws its lines here too (keyrates.js):
@@ -10142,9 +10135,8 @@ function drawEditor(p, presetID) {
   advIn.append(...field(t("Request headers to pass"), passIn, t("Headers of the agent's request passed on as sent, separated by commas. The agent's value stands over a header above. Keys, cookies and the connection's own never are.")));
   const proxies = el("div", "stack");
   proxies.append(proxyPicker());
-  const perKey = keyProxyPicker(p);
-  if (perKey) proxies.append(perKey);
-  const poolPicker = el("div"); proxies.append(poolPicker); import("./pools.js").then(() => providerPoolPicker(p, poolPicker), () => {});
+  const poolPicker = el("div"); proxies.append(poolPicker);
+  if (p?.keyList?.length) import("./pools.js").then(() => providerPoolPicker(p, poolPicker), () => {});
   advIn.append(...field(t("Proxy"), proxies));
   advIn.append(...concurrencyField(p), ...gatewayKeysRow(p), ...agentAccountsRow(p));
   advIn.append(...priceRateField(), ...keyRateField(p, "endpointRateField", p?.rateEndpoints?.length > 1), ...keyRateField(p, "topUpRateField", custom || p?.topUpRate), ...keyRateField(p), ...countFreeField(), ...billingField(), ...rateWindowsField());

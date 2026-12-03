@@ -203,6 +203,59 @@ func TestPoolErrorIsIdentifiableAndSanitized(t *testing.T) {
 	}
 }
 
+func TestRelayPoolTimeoutCoversResponseBody(t *testing.T) {
+	original, err := settings.LoadChecked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := settings.Save(original); err != nil {
+			t.Errorf("restore settings: %v", err)
+		}
+	})
+	bodyStarted := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(bodyStarted)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+		}
+	}))
+	defer server.Close()
+
+	proxyID := settings.NewProxyID()
+	pool := settings.ProxyPool{ID: settings.NewProxyPoolID(), Name: "timeout test", Kind: "http", Endpoint: settings.ProxyRef(proxyID), TimeoutMS: 1000}
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/stream", nil)
+	pool.Enabled = true
+	working := original
+	working.Proxies = append(working.Proxies, settings.NamedProxy{ID: proxyID, Name: "timeout fixture", URL: server.URL})
+	working.ProxyPools = append(working.ProxyPools, pool)
+	if err := settings.Save(working); err != nil {
+		t.Fatal(err)
+	}
+	req = req.WithContext(WithPools(req.Context(), settings.PoolBinding{PoolIDs: []string{pool.ID}}))
+	d := Dispatch(http.DefaultTransport.(*http.Transport).Clone())
+	response, err := d.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	<-bodyStarted
+
+	start := time.Now()
+	_, err = io.Copy(io.Discard, response.Body)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("reading timed-out response body error = %v, want context deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed < 900*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("body deadline elapsed in %v, want approximately 1s", elapsed)
+	}
+}
+
 func TestCanonicalOriginNormalizesDefaultPort(t *testing.T) {
 	u, _ := url.Parse("HTTPS://API.EXAMPLE.TEST:443/v1/chat?q=1")
 	got, err := canonicalOrigin(u)

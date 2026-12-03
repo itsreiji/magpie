@@ -5377,6 +5377,10 @@ func magpieSaid(msg string) bool {
 func streamStatus(msg string) int {
 	l := strings.ToLower(msg)
 	switch {
+	case strings.Contains(l, "connection lost mid-reply (context deadline exceeded)"):
+		// A local request deadline can cut a 200 stream. It says nothing
+		// about the upstream's rate limit and must not become a synthetic 429.
+		return http.StatusBadGateway
 	case strings.Contains(msg, claudeTUIErrLead):
 		// magpie's own TUI refusal/startup error relayed in a stream is
 		// never an upstream quota, credit, or rate-limit refusal even

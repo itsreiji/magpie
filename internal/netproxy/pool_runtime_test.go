@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,5 +101,34 @@ func TestProbePoolLeafRelayAuth(t *testing.T) {
 	pBad := settings.ProxyPool{ID: "r2", Kind: "vercel", Endpoint: srv.URL, Token: "wrong-tok"}
 	if _, _, err := ProbePoolLeaf(context.Background(), pBad); err == nil {
 		t.Fatal("expected error for unauthorized OmniRoute probe")
+	}
+}
+
+func TestProbePoolLeafRejectsRedirectBeforeSendingToken(t *testing.T) {
+	for _, kind := range []string{"cloudflare", "vercel", "deno", "netlify"} {
+		t.Run(kind, func(t *testing.T) {
+			var leaked atomic.Bool
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					leaked.Store(r.Header.Get("x-relay-auth") != "" || r.Header.Get("X-Magpie-Relay-Token") != "")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				http.Redirect(w, r, "/redirected", http.StatusFound)
+			}))
+			defer srv.Close()
+			original := relayProbeClient
+			client := *original
+			client.Transport = srv.Client().Transport
+			relayProbeClient = &client
+			t.Cleanup(func() { relayProbeClient = original })
+			code, _, err := ProbePoolLeaf(context.Background(), settings.ProxyPool{Kind: kind, Endpoint: srv.URL, Token: "secret-token"})
+			if leaked.Load() {
+				t.Error("relay token was sent to redirect destination")
+			}
+			if err == nil || code != http.StatusFound {
+				t.Errorf("redirect probe = (%d, %v), want 302 and failure", code, err)
+			}
+		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // postMessages sends an Anthropic Messages request to the gateway, as dsh's
@@ -43,6 +44,47 @@ func TestPassthroughStreamSeveredUpstream(t *testing.T) {
 	}
 	if strings.Contains(body, "message_stop") {
 		t.Fatalf("a severed stream was finished as if complete: %s", body)
+	}
+}
+
+func TestPoolDeadlineStreamDoesNotRestAsRate(t *testing.T) {
+	fresh(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"}}]}`+"\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(up.Close)
+	const key = "upstream-test-key"
+	poolID := settings.NewProxyPoolID()
+	settingsState, err := settings.LoadChecked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := settings.Save(settingsState); err != nil {
+			t.Errorf("restore settings: %v", err)
+		}
+	})
+	settingsState.Proxies = append(settingsState.Proxies, settings.NamedProxy{ID: "pool-proxy", Name: "pool proxy", URL: up.URL})
+	settingsState.ProxyPools = append(settingsState.ProxyPools, settings.ProxyPool{ID: poolID, Name: "pool timeout", Kind: "http", Endpoint: settings.ProxyRef("pool-proxy"), Enabled: true, TimeoutMS: 1000})
+	if err := settings.Save(settingsState); err != nil {
+		t.Fatal(err)
+	}
+	p := provider.Provider{ID: "up", Name: "UP", Key: key, Models: []string{"m"}, Chat: "http://example.test/v1",
+		KeyProxyPools: map[string]settings.PoolBinding{provider.KeyID(key): {PoolIDs: []string{poolID}}}}
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	postAs(t, s, "", `{"model":"up/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	try := firstTry(t, s)
+	if try.Status != http.StatusOK || try.Fail == failRate || try.Rest != nil && try.Rest.Why == failRate {
+		t.Fatalf("pool-deadline stream recorded as a rate limit: status=%d fail=%q rest=%+v error=%q", try.Status, try.Fail, try.Rest, try.Error)
 	}
 }
 

@@ -203,6 +203,9 @@ func keyProxies(p Provider) map[string]string {
 
 func keyProxyPools(p Provider) map[string]settings.PoolBinding {
 	var out map[string]settings.PoolBinding
+	if p.KeyProxyPools != nil {
+		out = map[string]settings.PoolBinding{}
+	}
 	for _, key := range p.KeyList() {
 		if binding, ok := p.KeyProxyPools[key.ID]; ok {
 			if out == nil {

@@ -30,6 +30,46 @@ func TestKeyPoolBindingFollowsSelectedKey(t *testing.T) {
 	}
 }
 
+func TestProviderSaveKeyProxyPoolsOmissionAndClear(t *testing.T) {
+	providerFileHome(t)
+	const key = "synthetic-upstream-secret"
+	keyID := keyID(key)
+	p := Provider{
+		ID: "relay", Chat: "https://relay.example.invalid/v1", Key: key,
+		KeyProxyPools: map[string]settings.PoolBinding{keyID: {PoolIDs: []string{"pool-a"}}},
+	}
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+
+	// Omission means an editor that did not send this field preserves it.
+	p.Name = "Renamed"
+	p.KeyProxyPools = nil
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Find(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.KeyProxyPools, map[string]settings.PoolBinding{keyID: {PoolIDs: []string{"pool-a"}}}) {
+		t.Fatalf("omitted key proxy pools = %#v, want existing binding retained", got.KeyProxyPools)
+	}
+
+	// An explicitly supplied empty map means remove every binding.
+	p.KeyProxyPools = map[string]settings.PoolBinding{}
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Find(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.KeyProxyPools) != 0 {
+		t.Fatalf("empty key proxy pools did not clear bindings: %#v", got.KeyProxyPools)
+	}
+}
+
 func TestKeyProxyPoolNormalizationKeepsFingerprintID(t *testing.T) {
 	// KeyProxyPools keys are the already-computed 10-character KeyID shown
 	// by /api/providers, not plaintext API keys to hash again.

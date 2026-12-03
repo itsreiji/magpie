@@ -92,7 +92,8 @@ func EffectiveStickyWindow(p ProxyPool) time.Duration {
 	return time.Duration(m) * time.Minute
 }
 
-// EffectiveTimeout returns the connect/response-header timeout for a leaf pool.
+// EffectiveTimeout returns the whole-request timeout for a leaf pool. It
+// remains active while the response body is read and ends when that body closes.
 func EffectiveTimeout(p ProxyPool) time.Duration {
 	ms := p.TimeoutMS
 	if ms <= 0 {
