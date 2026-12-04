@@ -856,6 +856,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-pool .ctl { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; justify-items: start; gap: 6px 8px; min-width: 0; max-width: 100%; }
 .rt-pool .segs { max-width: 100%; flex-wrap: wrap; }
 .rt-pool .lab { display: contents; }
+.rt-pool .hint-row { min-width: 0; max-width: 100%; }
 .rt-pool .lab small { font-size: 11px; color: var(--muted); }
 /* narrow, a row keeps only its routing, which switches from here */
 @media (max-width: 560px) { body:not(.web) .rt-group .tags > :not(.rt-groute) { display: none; } }
@@ -956,6 +957,10 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .fbrow .n > small { flex: 0 100 auto; } /* gives way before the name */
 .rt-gedit .fbrow .n small { color: var(--muted); font-size: 11.5px; }
 .rt-gedit .fbrow.off .n { color: var(--muted); text-decoration: line-through; }
+/* a member that makes images or videos, which the group's chats pass over:
+   its name struck, its note read plainly */
+.rt-gedit .fbrow.nochat .n > span:first-child { color: var(--muted); text-decoration: line-through; }
+.rt-gedit .fbrow .n small.rt-nochat { color: var(--amber, var(--muted)); }
 .rt-gedit .fbrow .rt-mon { transform: scale(.85); }
 /* stacked subgroup logos share a slot with every member's logo, so the
    names line up; lists with only lone logos keep their compact spacing */
@@ -1367,6 +1372,8 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .rt-gimp-m .to.none, .rt-gimp-m.out .rt-gimp-pick { color: var(--muted); }
 .rt-gimp-pick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
 .rt-gimp-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gimp-cls .note { flex: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.rt-gimp-sub { margin: 2px 0 -6px; }
 /* the groups others shared on usemagpie.ai, a page of their own (galSec) */
 .rt-gal { display: grid; gap: 10px; min-width: 0; }
 .rt-gal-head { gap: 8px; }

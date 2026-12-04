@@ -210,7 +210,7 @@ func init() {
 	// the plugin reads cursor-agent's token as the built-in does.
 	movers["cursor"] = &mover{
 		pkg:    "@magpie-community/opencode-cursor-auth",
-		min:    "0.2.63", // 0.2.63: asked with own, the plugin lists its own conversations' calls marked own, which magpie keeps as served by its gateway and shares with the computers reading the same account, so they don't count them again (plugins#1835, fivvvvvv); the reasons for earlier mins are in this line's git history
+		min:    "0.2.69", // 0.2.69: a step that writes while its web_search is still running, and Cursor's own web_fetch beside web_search, no longer end in a 502 (plugins#1950, plugins#1954, plugins#635); the reasons for earlier mins are in this line's git history
 		agents: []string{"cursor"},
 		out: func() ([]Moving, error) {
 			if CursorExecutable() == "" || cursorSignedOut() {

@@ -218,6 +218,10 @@ type memberJSON struct {
 	ProviderOff bool   `json:"providerOff,omitempty"`
 	OffWhy      string `json:"offWhy,omitempty"`
 	KeptTo      string `json:"keptTo,omitempty"`
+	// Makes is what its model makes when that is images or videos and no
+	// chat (provider.MakesOnly): "image" or "video". A chat sent to the
+	// group never reaches it, which the Routing page says on its row.
+	Makes string `json:"makes,omitempty"`
 	// Of is the model's id without the effort the member is fixed at, and
 	// Effort that effort ("provider/model:low"); "" for one without
 	Of     string `json:"of,omitempty"`
@@ -321,6 +325,21 @@ type modelRef struct {
 	// Routing page's pickers offer each provider's newest first (elis_pina
 	// on X); "" when nothing dates it
 	Released string `json:"released,omitempty"`
+	// Makes: "image" or "video" for a model that makes those and no chat
+	// (provider.MakesOnly), which a group's chats never reach
+	Makes string `json:"makes,omitempty"`
+}
+
+// shownRefs names each of rs as magpie's own pickers name it
+// (provider.ShownName): by its provider/model id with Model IDs as names
+// on, as the agents' lists name it (#8645).
+func shownRefs(s settings.Settings, rs []modelRef) {
+	if !s.IDNames {
+		return
+	}
+	for i := range rs {
+		rs[i].Name = provider.ShownName(s, rs[i].ID, rs[i].Name)
+	}
 }
 
 // servedRef is a served model as the Routing page lists it
@@ -502,6 +521,11 @@ func groupsState() groupsJSON {
 			ref := servedRef(e, set)
 			ref.UltraOK = ref.CanFast && provider.UltraOn(*e.Provider, e.Model, ultra())
 			ref.ModelTest = testWhyOf(*e.Provider, e.Model)
+			outs := e.Outputs
+			if outs == nil {
+				outs = []string{} // a chat entry: its fetched row isn't read again
+			}
+			ref.Makes = provider.MakesOnly(*e.Provider, e.Model, outs)
 			out.Models = append(out.Models, ref)
 		}
 	}
@@ -523,6 +547,9 @@ func groupsState() groupsJSON {
 			out.Drawers = append(out.Drawers, modelRef{ID: ref, Name: cmp.Or(m.Name, m.ID), Provider: p.ID, PName: p.Name, Icon: p.Icon, VendorPicks: gateway.VendorPicksDrawer(p), ModelTest: testWhy(p), Released: cmp.Or(m.Released, catalog.ReleasedOf(m.ID))})
 		}
 	}
+	shownRefs(set, out.Models)
+	shownRefs(set, out.Deciders)
+	shownRefs(set, out.Drawers)
 	// every provider's models read once for the groups, not once a group
 	// (#1762)
 	find := provider.GroupFinder()
@@ -612,13 +639,18 @@ func groupsState() groupsJSON {
 				m.Free = p.FreeModel(model)
 				m.Billing = p.BillingKind()
 				m.ModelTest = testWhyOf(p, model)
+				var outputs []string // nil: no chat entry of p's (MakesOnly)
 				for _, e := range served {
 					if e.Group == "" && e.Provider.ID == p.ID && e.Model == model {
 						m.Context, m.Images, m.ImagesUnknown = e.Context, seesImages(e), imagesUnknown(e)
 						m.Efforts = e.Efforts
+						if outputs = e.Outputs; outputs == nil {
+							outputs = []string{}
+						}
 						break
 					}
 				}
+				m.Makes = provider.MakesOnly(p, model, outputs)
 				gj.Ready = true
 			} else if p, ok := draws[of]; ok && effort == "" {
 				// an image model its provider's picks leave out: the group
@@ -627,6 +659,8 @@ func groupsState() groupsJSON {
 				_, model, _ := strings.Cut(of, "/")
 				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Name, p.Icon, model, max(len(who), 1)
 				m.ModelTest = testWhy(p)
+				// no chat reaches it: it isn't one of p's (unpicked)
+				m.Makes = cmp.Or(provider.MakesOnly(p, model, nil), provider.KindImage)
 				gj.Ready = true
 			} else if pid, model, ok := strings.Cut(of, "/"); ok {
 				if p, err := provider.Find(pid); err == nil && !p.On() {

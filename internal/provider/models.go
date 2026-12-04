@@ -4211,6 +4211,67 @@ func Unlisted() []Entry {
 	return out
 }
 
+// KeptToAgent are the models of the providers kept to their agent's own
+// sign-in (Provider.KeptToAgent), which Served leaves out: a model picker
+// whose filter finds one says why it isn't offered (Zaneyunlive on X:
+// Antigravity CLI's models were missing from a routing group's picker
+// without a word).
+func KeptToAgent() []Entry {
+	var out []Entry
+	for _, e := range heldOffEntries() {
+		if e.Provider.KeptToAgent() {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// ShownNames are the names the Providers page shows models by, keyed
+// "provider/model": the name the provider's list gives one, or the one the
+// user gave it (SetModelName), for the models of every provider ready to
+// serve, switched off ones too. A model called by its id alone isn't in
+// it. The usage log keeps ids, and the Usage page names them by this when
+// it is read (lcy257 on X: Qoder's jmodel is Step-5 on the Providers
+// page). Under Model IDs as names the Providers page names a model by its
+// id, so only the names the user gave are in it (ShownName, #8645).
+// Shared, only for reading.
+func ShownNames() map[string]string {
+	names := listedNames()
+	s := HeldSettings()
+	if !s.IDNames {
+		return names
+	}
+	out := map[string]string{}
+	for ref := range names {
+		if pid, model, ok := strings.Cut(ref, "/"); ok {
+			if n, ok := modelNameIn(s.ModelNames, pid, model); ok {
+				out[ref] = n
+			}
+		}
+	}
+	return out
+}
+
+// listedNames is ShownNames with Model IDs as names off.
+func listedNames() map[string]string {
+	return heldOf("shown names", func() map[string]string {
+		return keptOf("shown names", func() map[string]string {
+			out := map[string]string{}
+			for _, es := range [][]Entry{Served(), heldOffEntries()} {
+				for _, e := range es {
+					if e.Group != "" || e.Provider == nil {
+						continue
+					}
+					if name := cmp.Or(e.Plain, e.Name); name != "" && name != e.Model {
+						out[e.ID] = name
+					}
+				}
+			}
+			return out
+		})
+	})
+}
+
 // providerEntries is the catalog without its groups.
 func providerEntries() []Entry {
 	return heldEntries(buildEntries)
@@ -4447,7 +4508,9 @@ func entryIn(entries []Entry, id string) (Entry, bool) {
 // gateway asks GroupFor first, so with found groups on a bare id several
 // providers serve is that group, its members in the same order (MOMO on
 // Discord: glm-5.3 under opencode-go and a6api). magpie writes only
-// provider/model ids into agents' configs, so a bare one is the user's.
+// provider/model ids into agents' configs, so a bare one is the user's,
+// and one whose first part names a provider of the user's is that
+// provider's, served by none while it takes no request (resolveIn).
 // A group's id resolves to its first member.
 func Resolve(id string) (Provider, string, bool) {
 	// Claude Code's mark for a model with a 1M window; it drops it before
@@ -4488,8 +4551,20 @@ func resolveIn(entries []Entry, id string) (Provider, string, bool) {
 	if pid, model, ok := strings.Cut(id, "/"); ok {
 		// the providers a request holds (All): an agent's value of a
 		// model not listed lands here
-		if p := lookIn(sharedAll(), pid); p != nil && p.On() && !p.ServesNone() {
-			return p.clone(), model, true
+		if p := lookIn(sharedAll(), pid); p != nil {
+			if p.On() && !p.ServesNone() {
+				return p.clone(), model, true
+			}
+			// it names one of the user's providers, which takes no
+			// request now: that provider's model, served by none. Read
+			// again as a bare id, "openai/gpt-6.2-sol" with OpenAI off
+			// was OpenRouter's model of that id, and a group's member
+			// went to OpenRouter, switched off in the group (GokoShiki
+			// on Discord). With the provider on it is the provider's,
+			// so off it is no other vendor's either; an id whose first
+			// part names no provider of the user's is still looked up
+			// whole below.
+			return Provider{}, "", false
 		}
 	}
 	for i := range entries {
@@ -4523,9 +4598,26 @@ func listedBy() map[string][]*Provider {
 			continue
 		}
 		pp := &p
-		for _, m := range p.Available() {
+		avail := p.Available()
+		for _, m := range avail {
 			if l := out[m.ID]; len(l) == 0 || l[len(l)-1] != pp { // each once
 				out[m.ID] = append(l, pp)
+			}
+		}
+		// an id a plugin's model was listed by before, as that model's
+		// (plugin_former.go): an agent's bare value of it is still served
+		if !p.IsPlugin() {
+			continue
+		}
+		plug, ok := PluginOf(p.ID)
+		if !ok {
+			continue
+		}
+		for id, now := range pluginFormer(plug) {
+			if slices.ContainsFunc(avail, func(m catalog.Model) bool { return m.ID == now }) {
+				if l := out[id]; len(l) == 0 || l[len(l)-1] != pp {
+					out[id] = append(l, pp)
+				}
 			}
 		}
 	}

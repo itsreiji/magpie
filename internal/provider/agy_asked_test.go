@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,16 +23,30 @@ import (
 // account it was asked as printOnly for, "" for one asked otherwise.
 func agyAskedWorld(t *testing.T) (ctx context.Context, on, other string, reads func() []string) {
 	t.Helper()
+	ctx, on, other, reads, _ = agyAskedWorldWho(t)
+	return ctx, on, other, reads
+}
+
+// agyAskedWorldWho is agyAskedWorld that also tells, for each usage read,
+// the account it was asked for as one the user started (asked), "" for
+// one magpie made by itself.
+func agyAskedWorldWho(t *testing.T) (ctx context.Context, on, other string, reads, asked func() []string) {
+	t.Helper()
 	bun := testenv.Bun(t)
 	claudeHome(t)
 	t.Setenv("MAGPIE_BUN", bun)
 	t.Setenv("FAKE_ID", agyCLIID)
 	var mu sync.Mutex
-	var got []string
+	var got, gotAsked []string
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		got = append(got, r.URL.Query().Get("printOnly"))
+		gotAsked = append(gotAsked, r.URL.Query().Get("asked"))
 		mu.Unlock()
+		if f, ok := agyFakeReply.Load().(func(http.ResponseWriter)); ok && f != nil {
+			f(w)
+			return
+		}
 		resets := time.Now().Add(72 * time.Hour).UTC().Format(time.RFC3339)
 		fmt.Fprintf(w, `{"plan":"Antigravity Pro","windows":[{"name":"7 days","used":40,"resetsAt":%q,"span":604800,"pool":"Gemini"}]}`, resets)
 	}))
@@ -80,11 +95,19 @@ func agyAskedWorld(t *testing.T) (ctx context.Context, on, other string, reads f
 		t.Fatalf("the account agy is on: %q (%s), want %s", l.User, why, on)
 	}
 	return c, on, other, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), got...)
-	}
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), got...)
+		}, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), gotAsked...)
+		}
 }
+
+// agyFakeReply, when set, answers agyAskedWorld's usage reads in place of
+// its 40% Gemini week.
+var agyFakeReply atomic.Value
 
 func agyCLIPluginOrFail(t *testing.T) plugin.Provider {
 	t.Helper()
@@ -309,5 +332,103 @@ func TestAgySwitchReadsPrintOnly(t *testing.T) {
 	}
 	if !strings.Contains(q.Error+q.ReadError, "older than "+agyPrintOnlyMin) {
 		t.Fatalf("Switch automatically's reading with an old agy-cli: %+v", q)
+	}
+}
+
+// A refresh the user starts tells agy-cli so (asked): an ended sign-in of
+// an account only watched for its quota (nothing chats through magpie to
+// renew it) is renewed by agy then, with the user there if Google asks
+// them to sign in. Switch automatically reads by itself, so it never tells
+// it, nor does any read without a refresh (plugins#1923).
+func TestAgyRefreshTellsItIsAsked(t *testing.T) {
+	ctx, on, other, reads, asked := agyAskedWorldWho(t)
+	card := PluginID(agyCLIID)
+
+	RefreshUsage(ctx, card, "")
+	if got := asked(); len(got) != 1 || got[0] != on {
+		t.Fatalf("a refresh of agy-cli's card read with asked %q, want once, for %s", got, on)
+	}
+	if qs := RefreshReport(ctx, card, "", time.Now()); len(qs) == 0 {
+		t.Fatal("magpie quota refresh agy-cli answered no card")
+	}
+	if got := asked(); len(got) != 2 || got[1] != on {
+		t.Fatalf("magpie quota refresh agy-cli read with asked %q, want a second read, asked, for %s", got, on)
+	}
+
+	// Switch automatically's reading is magpie's own: printOnly, not asked
+	someLoginUsage(agySwitchReading(ctx), agyCLIID, on, other)
+	got, as := reads(), asked()
+	if len(got) != 4 || len(as) != 4 {
+		t.Fatalf("Switch automatically read %q (asked %q), want two more reads", got, as)
+	}
+	for i := 2; i < 4; i++ {
+		if got[i] == "" || as[i] != "" {
+			t.Fatalf("Switch automatically's read %d: printOnly %q, asked %q; want printOnly and not asked", i, got[i], as[i])
+		}
+	}
+}
+
+// mayne_wong on X (agy-cli 0.1.204): an account refused till a reset 115h
+// on had its plan upgraded, and magpie answered the refusal locally till
+// it restarted. Routing reads none of agy's usage (usageWithheld), so a
+// refresh the user asks for is the one reading there is: what it finds
+// room for is told (OnEased) for that model's rest to be asked again,
+// and what it finds full is not. A refresh that fails, or of an account
+// agy isn't on, tells nothing.
+func TestAgyAskedReadingTellsItsRoom(t *testing.T) {
+	ctx, on, other, reads := agyAskedWorld(t)
+	easedHooks.Lock()
+	hooks := easedHooks.fs
+	easedHooks.Unlock()
+	t.Cleanup(func() {
+		easedHooks.Lock()
+		easedHooks.fs = hooks
+		easedHooks.Unlock()
+	})
+	type told struct {
+		who        string
+		opus, gemi bool
+	}
+	var mu sync.Mutex
+	var got []told
+	OnEased(func(agent, user string, room func(string) bool) {
+		mu.Lock()
+		got = append(got, told{agent + "/" + user, room("claude-opus-4-6"), room("gemini-3-pro")})
+		mu.Unlock()
+	})
+	toldNow := func() []told {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]told(nil), got...)
+	}
+	resets := time.Now().Add(115 * time.Hour).UTC().Format(time.RFC3339)
+	agyFakeReply.Store(func(w http.ResponseWriter) {
+		fmt.Fprintf(w, `{"plan":"Antigravity Ultra","windows":[`+
+			`{"name":"Claude Opus 4.6","family":"Claude","model":"claude-opus-4-6","used":5,"resetsAt":%[1]q,"span":604800},`+
+			`{"name":"Gemini 3 Pro","family":"Gemini","model":"gemini-3-pro","used":100,"resetsAt":%[1]q,"span":604800}]}`, resets)
+	})
+	t.Cleanup(func() { agyFakeReply.Store((func(http.ResponseWriter))(nil)) })
+	card := PluginID(agyCLIID)
+
+	RefreshUsage(ctx, card, "")
+	if r := reads(); len(r) != 1 {
+		t.Fatalf("the refresh read %q", r)
+	}
+	if g := toldNow(); len(g) != 1 || g[0] != (told{"plugin:" + agyCLIID + "/" + on, true, false}) {
+		t.Fatalf("a refresh finding Opus roomy and Gemini full told %+v", g)
+	}
+
+	RefreshUsage(ctx, card, other)
+	if g := toldNow(); len(g) != 1 {
+		t.Fatalf("a refresh of the account agy isn't on told %+v", g)
+	}
+
+	agyFakeReply.Store(func(w http.ResponseWriter) { w.WriteHeader(http.StatusUnauthorized) })
+	RefreshUsage(ctx, card, "")
+	if r := reads(); len(r) != 2 {
+		t.Fatalf("the failing refresh read %q", r)
+	}
+	if g := toldNow(); len(g) != 1 {
+		t.Fatalf("a refresh that failed told %+v", g)
 	}
 }

@@ -19,8 +19,6 @@ import (
 	satomic "sync/atomic"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/edit"
@@ -185,7 +183,7 @@ type codexTop struct {
 func codexTopOf(path string) (*codexTop, error) {
 	doc, err := filememo.ReadNow("codex top", path, func(b []byte) (*codexTop, error) {
 		var doc codexTop
-		if err := toml.Unmarshal(edit.TOMLWithout(edit.TrimBOM(b), "projects"), &doc); err != nil {
+		if err := edit.UnmarshalTOML(edit.TOMLWithout(b, "projects"), &doc); err != nil {
 			return nil, err
 		}
 		return &doc, nil
@@ -326,7 +324,10 @@ func codexIn(at place) *Agent {
 	// Codex takes on a switch to it. The models Codex used are among the
 	// first 100, which is all the Codex app reads (codexcat.Fit).
 	list := func() []byte {
-		return codexcat.CatalogUsed(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed())
+		// with the bare slugs of a ChatGPT account's own models, which the
+		// reset after a takeover sets the model back to
+		// (codexcat.WithBareSlugs)
+		return codexcat.WithBareSlugs(codexcat.CatalogUsed(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed()))
 	}
 	ownList := func() []byte {
 		cur, _ := edit.Read(catalogPath)

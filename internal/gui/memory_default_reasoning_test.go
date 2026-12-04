@@ -19,33 +19,12 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
-func TestRetryAfterUnknownLength(t *testing.T) {
-	for _, c := range []struct {
-		name          string
-		stopReason    string
-		text          string
-		unknownLevels bool
-		attempt       int
-		want          int
-	}{
-		{"unknown stops empty", "max_tokens", "", true, 0, distillRetryReplyLimit},
-		{"unknown stops with whitespace", "max_tokens", " \n\t", true, 0, distillRetryReplyLimit},
-		{"unknown answered", "max_tokens", "plan", true, 0, 0},
-		{"unknown did not reach the limit", "end_turn", "", true, 0, 0},
-		{"levels known", "max_tokens", "", false, 0, 0},
-		{"already retried", "max_tokens", "", true, 1, 0},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := retryAfterUnknownLength(c.stopReason, c.text, c.unknownLevels, c.attempt); got != c.want {
-				t.Fatalf("got %d, want %d", got, c.want)
-			}
-		})
-	}
-}
-
 // A nightly tidy with no picked effort must leave an answer after thinking
 // (#6731). The loopback Chat consumer spends 4142 tokens on default
-// reasoning, as in the report, before it can return the tidy plan.
+// reasoning, as in the report, before it can return the tidy plan, and
+// thinks with no reasoning field sent. The tidy asks with thinking off
+// first (#8874): none where the model has it, no field where it hasn't;
+// a reply cut then is asked again at the model's least level with room.
 func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantEffort string
@@ -54,8 +33,8 @@ func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 		wantAttempts     int
 	}{
 		{"can disable", "none", []string{"none", "low", "high"}, 4096, 1},
-		{"cannot disable", "low", []string{"low", "high"}, 8192, 1},
-		{"high only", "high", []string{"high"}, 28096, 1},
+		{"cannot disable", "low", []string{"low", "high"}, 8192, 2},
+		{"high only", "high", []string{"high"}, 28096, 2},
 		{"levels unknown", "", nil, 8192, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,9 +92,11 @@ func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 			}
 			prev := served.Swap(gateway.New())
 			t.Cleanup(func() { served.Store(prev) })
+			// from one conversation, so the tidy shows them together
 			for _, text := range []string{"An old inferred fact", "Another inferred fact"} {
 				kind, scope, status := memory.Fact, memory.Global, memory.Candidate
-				if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, nil, nil); err != nil {
+				src := &memory.Source{Agent: "codex", Session: "s1"}
+				if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, src, nil); err != nil {
 					t.Fatal(err)
 				}
 			}

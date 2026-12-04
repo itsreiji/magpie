@@ -6,6 +6,16 @@ in all five languages at 1100px and 420px on Chromium and WebKit (#6635).
 `model-context-tooltip.test.cjs` runs the production model-list insertion
 without a browser, including unknown windows and existing tooltip text.
 
+`model-settings-sheet.test.cjs` checks that a provider's Model settings
+opens in a sheet of its own over its editor (jwaitq on Discord), the editor
+inert under it and the focus in it, and that a model chip's right-click has
+Model settings…, which opens the sheet on that model alone till its search
+is changed. A name typed and left by Done is kept in the draft and sent by
+the editor's Save; Escape, Done and a click beside it close the sheet and
+not the editor, and an Escape in a field puts back what was typed. In all
+five languages at 900px and 420px (reduced motion) on Chromium and WebKit;
+`ARTIFACT_DIR` keeps a screenshot of each.
+
 `media-select-all.test.cjs` checks that a provider editor's Image models
 and Video models each have the chat models' Select all / Select none row
 (jimlee0824v2 on X: ~35 image models unticked one by one), in the same
@@ -498,8 +508,10 @@ wide, every language.
 `placement: "top"` (#5269): drawn under the accounts, above Routing, while
 the rest stay under the models; a plugin with no placement, or one magpie
 doesn't know, drawn as before; the note with the first block only; the top
-switch saved like any other. Chromium and WebKit, 1100 and 420 wide, every
-language.
+switch saved like any other; eight long top options reserving their full
+height above the models with each description left and switch right.
+Chromium and WebKit, 1100 and 420 wide, every language for the first block
+and both widths for the crowded one.
 
 `plugin-agent-settings.test.cjs` checks the settings a plugin's agent
 declares (`agent.settings`, FremontDango's claude-split): the everyday ones
@@ -2452,6 +2464,13 @@ window under the meters, broken at a reset, a dashed even burn and a now
 line, the 2 days / Cycle control turning every card without moving the page,
 no curve without readings, the theme's chart colours in light and dark, and
 the tray card's thin current-cycle line, in Chinese and English.
+
+`default-curve-palette.test.cjs` checks the default chart colours (#8403):
+each neighbouring pair of `--c1`…`--c7` at CIE76 ΔE 40 or more and every
+colour at least 3:1 on its card, a quota curve's first two lines and their
+legend keys drawn in `--c1` and `--c2`, and the Context tab's good grade and
+tools kept apart from fair's amber and results' orange. Light and dark, 900
+and 420 wide, English and Chinese, Chromium and WebKit, the API faked.
 
 `quota-window-segments.test.cjs` checks that a quota window's figure keeps
 every " · " piece (#7396): a plugin's display with four, a text row, a

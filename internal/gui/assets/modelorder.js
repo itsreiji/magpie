@@ -2,7 +2,12 @@
 // on X: 供应商的模型里面应该支持默认按厂商分类，并且按模型里的数字从大到小排序).
 // Each maker's models stand under its name, a plain small label, makers in
 // the order below; one whose maker magpie doesn't know goes under Other,
-// last, by day, else in the vendor's order. The maker is the server's (modelJSON.Maker: agent.ModelIcon, the
+// last, by the name shown (quentin_hsu on X: 其他里的模型按名称统一排序，上游
+// 返回的顺序很乱不好找), as a list is read: case aside, numbers as
+// numbers (model-9 before model-10), in the reader's language's
+// collation. A list of no maker magpie knows has no Other to read: it
+// keeps its day, else the vendor's order (Trae's and Cline's lists put
+// theirs first). The maker is the server's (modelJSON.Maker: agent.ModelIcon, the
 // logo the agents' pickers draw beside it). A list of one maker has no
 // labels. Within a maker the day it came out decides (modelJSON.Released,
 // elis_pina on X: 根据模型的推出时间进行排序), the newest first and an
@@ -17,7 +22,8 @@
 // it (they show in the vendor's order for that moment), and an agent's
 // model list as it opens (makerGroups); it weighs nothing on the core.
 // It also holds a model chip's right-click items (modelActs): its API
-// menu (modelAPIPick) and its proxy (modelProxyPick), with its tag.
+// menu (modelAPIPick) and its proxy (modelProxyPick), with its tag, and
+// Model settings… on it alone (modelsheet.js).
 
 // the makers, in the order their groups go, by the logo the server names
 const MAKERS = {
@@ -71,14 +77,18 @@ const makerOf = (m) => (RANK.includes(m.maker) ? m.maker : "");
 const released = (a, b) => (b.released || "").localeCompare(a.released || "");
 
 // byMaker: models by maker, then the newest first; kept, in the order
-// they come in (an order the user dragged, which is theirs)
-function byMaker(models, kept) {
+// they come in (an order the user dragged, which is theirs); Other, when
+// labelled, by name
+function byMaker(models, kept, labelled) {
   const rank = (m) => (makerOf(m) ? RANK.indexOf(m.maker) : RANK.length);
   // the name shown, else its id, where it says a version
   const ver = (m) => { const a = versionOf(m.name || m.id); return a.v.length || !m.name ? a : versionOf(m.id); };
-  // Other's numbers are different makers': its versions aren't compared
+  // Other's models are different makers': no day or version of one is
+  // comparable to another's, so under its label they go by the name shown
+  const named = labelled && new Intl.Collator(intlLang(), { numeric: true, sensitivity: "base" });
+  const other = (a, b) => (named ? named.compare(a.name || a.id, b.name || b.id) : released(a, b));
   return models.map((m, i) => [m, rank(m), makerOf(m) && ver(m), i]).sort((a, b) => a[1] - b[1] ||
-    (kept ? 0 : released(a[0], b[0]) || (a[2] && newer(a[2], b[2]))) || a[3] - b[3]).map((x) => x[0]);
+    (kept ? 0 : a[2] ? released(a[0], b[0]) || newer(a[2], b[2]) : other(a[0], b[0])) || a[3] - b[3]).map((x) => x[0]);
 }
 
 // newestFirst: models sorted in place, the newest release first, the
@@ -86,18 +96,22 @@ function byMaker(models, kept) {
 const newestFirst = (models) => models.sort(released);
 
 // modelOrder: models in the order drawn, and put(chip, model), which
-// appends a chip to chips under its maker's label
+// appends a chip to chips under its maker's label. A Remote magpie's
+// routing groups (m.route, as its list said) go first, under Routing
+// groups, as its list has them: a group has no maker, and one named like
+// a model went under that model's maker (maohy915 on X)
 window.modelOrder = function (models, chips) {
-  const list = byMaker(models);
-  const many = new Set(models.map(makerOf)).size > 1;
+  const key = (m) => (m.route ? "\0" : makerOf(m));
+  const many = new Set(models.map(key)).size > 1;
+  const list = [...models.filter((m) => m.route), ...byMaker(models.filter((m) => !m.route), false, many)];
   let last;
   return {
     list,
     put(c, m) {
       // The compact badge marks large windows; every known window has a tip
       if (m.context > 0) c.title = [c.title, t("holds {n} tokens", { n: m.context.toLocaleString(intlLang()) })].filter(Boolean).join("\n");
-      const k = makerOf(m);
-      if (many && k !== last) chips.append(el("div", "mmaker", k ? t(MAKERS[k]) : t("Other")));
+      const k = key(m);
+      if (many && k !== last) chips.append(el("div", "mmaker", k === "\0" ? t(ROUTING_GROUPS) : k ? t(MAKERS[k]) : t("Other")));
       last = k;
       chips.append(c);
     },
@@ -129,7 +143,7 @@ window.modelAPIPick = function (c, p, id, apis, apiNow, draw) {
 // name is its key, apart from any provider's.
 function makerGroups(models, kept) {
   const out = [];
-  for (const m of byMaker(models, kept)) {
+  for (const m of byMaker(models, kept, true)) {
     const k = makerOf(m);
     if (out.at(-1)?.key !== k) out.push({ key: k, name: "\0" + k, label: k ? t(MAKERS[k]) : t("Other"), icon: k, models: [] });
     out.at(-1).models.push(m);
@@ -154,18 +168,27 @@ window.orderJoin = function (shown, rest) {
 
 // an order the user dragged stays theirs, in every group. By maker, a
 // server of the user's own (Ollama, another magpie: m.server) keeps its
-// models under its name, after the routing groups (maohy915 on X)
+// models under its name, after the routing groups (maohy915 on X). A
+// Remote magpie's routing groups (m.route) are a group of their own in
+// both views, named Routing groups · its name, right after the user's own
+// routing groups: with the groups, as asked, and named, as they are that
+// magpie's groups, its members and rules there, not editable here, and
+// two magpies' groups can share a name (maohy915 on X: 我添加远程
+// magpie，路由组是混在各模型厂家里的). A group's routes marks it either way.
 window.agentGroups = function (models, maker, ordered) {
   const groups = [];
-  const own = (m) => m.group === ROUTING_GROUPS || m.server;
+  const routes = (m) => m.group === ROUTING_GROUPS || m.route;
+  const own = (m) => routes(m) || m.server;
   for (const m of models) {
     if (maker && !own(m)) continue;
-    let g = groups.find((x) => x.name === m.group);
-    if (!g) groups.push(g = { name: m.group, icon: m.icon, models: [] });
+    const name = m.route ? t(ROUTING_GROUPS) + " · " + m.group : m.group;
+    let g = groups.find((x) => x.name === name);
+    if (!g) groups.push(g = { name, icon: m.icon, routes: routes(m), models: [] });
     g.models.push(m);
   }
-  groups.sort((x, y) => (y.name === ROUTING_GROUPS) - (x.name === ROUTING_GROUPS));
-  if (!ordered) for (const g of groups) if (g.name !== ROUTING_GROUPS) newestFirst(g.models);
+  const rank = (g) => (g.name === ROUTING_GROUPS ? 0 : g.routes ? 1 : 2);
+  groups.sort((x, y) => rank(x) - rank(y));
+  if (!ordered) for (const g of groups) if (!g.routes) newestFirst(g.models);
   if (maker) groups.push(...makerGroups(models.filter((m) => !own(m)), ordered));
   return groups;
 };
@@ -187,6 +210,8 @@ window.modelActs = function (c, p, id, { apis, apiNow, draw, setImages }) {
   if (p.marksKinds && !decides) acts.push(kindAct(c, p, id, draw));
   const now = modelProxyNow(p, id);
   acts.push({ name: t("Proxy: {proxy}", { proxy: now ? modelProxyName(now) : t("Provider's proxy") }) + "…", icon: "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM1.5 8h13M8 1.5c-2 2-2 11 0 13M8 1.5c2 2 2 11 0 13", tip: t("Where this model's requests go out, whatever the provider's other models do"), run: () => modelProxyPick(c, p, id, draw) });
+  // its own row of Model settings, in their sheet (jwaitq on Discord)
+  acts.push({ name: "Model settings…", icon: "M2.5 4.5h11M2.5 11.5h11M5.5 2.5v4M10.5 9.5v4", run: () => editorModels.open(c, id).catch(statusErr) });
   return acts;
 };
 

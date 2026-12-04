@@ -20,6 +20,7 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // Option is one value the picker offers for a field.
@@ -120,12 +121,21 @@ type Field struct {
 	// ("model" for Claude Code's tiers and subagents): a profile's details
 	// say so, and Drift reads the field as on that one's model (#1050).
 	Follows string
+	// CLI fields are set with `magpie <agent> <key> <value>` and carried by
+	// a profile sync, but no picker on the Agents page draws them (Pi's
+	// compat knobs, pi_compat.go).
+	CLI bool
 	// Own fields are the user's own settings of the agent's, never
 	// magpie's wiring (Claude Code's permission mode): magpie writes one
 	// only when the user picks it, so Disconnect, Reapply and a restore
 	// leave it as it is, and a profile neither keeps nor writes it. A
 	// value the user then sets in the agent itself stays theirs.
 	Own bool
+	// OwnValue says a value of a field that is otherwise magpie's wiring
+	// is the user's own (one of their own models for Pi's subagents,
+	// #8551): Apply doesn't record it as magpie's, and Disconnect and
+	// Reapply leave it as it is
+	OwnValue func(string) bool
 	// Setting is what a plugin's agent says of an Own field of its own
 	// (agentplug.Setting): its row's words, kind and default, which the
 	// GUI draws in the agent's Settings box; nil for any other field
@@ -135,6 +145,12 @@ type Field struct {
 	// to" moves a connected Codex from one wiring to the other, where Set
 	// alone only says which one the next connect takes.
 	Rewire func(string) error
+}
+
+// owns says v is the user's own in f: f is Own, or v is a value OwnValue
+// takes for theirs.
+func (f Field) owns(v string) bool {
+	return f.Own || f.OwnValue != nil && f.OwnValue(v)
 }
 
 // Agent is one supported coding agent.
@@ -755,12 +771,42 @@ func (a *Agent) Values() map[string]string {
 // a field that picks among magpie's catalog leaves out the models the agent
 // reaches on its own (DeepSeek Harness's DeepSeek ones), but for its
 // default and the one it is set to.
+//
+// Each of magpie's models is labelled as magpie's own window names it
+// (provider.ShownName): by its provider/model id with Model IDs as names
+// on, as the agents' lists name it (#8645).
 func (a *Agent) Picks(f Field, cur map[string]string) []Option {
-	opts := f.Options(cur)
+	opts := shownLabels(f.Options(cur))
 	if !provider.OwnModelsHidden(a.ListsFor()) || !slices.ContainsFunc(opts, func(o Option) bool { return o.Ref != "" }) {
 		return opts
 	}
 	return slices.DeleteFunc(slices.Clone(opts), func(o Option) bool { return Own(o) && o.Value != cur[f.Key] })
+}
+
+// shownLabels is opts with each of magpie's models (Ref) labelled by
+// provider.ShownName; opts itself, which a field may share, when that
+// changes nothing.
+func shownLabels(opts []Option) []Option {
+	s := settings.Shared()
+	if !s.IDNames {
+		return opts
+	}
+	var out []Option
+	for i, o := range opts {
+		if o.Ref == "" {
+			continue
+		}
+		if l := provider.ShownName(s, o.Ref, o.Label); l != o.Label {
+			if out == nil {
+				out = slices.Clone(opts)
+			}
+			out[i].Label = l
+		}
+	}
+	if out == nil {
+		return opts
+	}
+	return out
 }
 
 // Own reports whether o is a model the agent reaches on its own, not one of

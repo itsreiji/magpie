@@ -24,7 +24,7 @@ func init() {
 func qoderMover(id string) *mover {
 	return &mover{
 		pkg:    "@magpie-community/opencode-qoder-auth",
-		min:    "0.2.86", // 0.2.86: a response_format (json_schema or json_object) is kept, as qodercli does it, through a StructuredOutput tool or the instructions (plugins #1854, Napsta6100k); the reasons for earlier mins are in this line's git history
+		min:    "0.2.89", // 0.2.89: a free account (personal_standard) shows its plan as Free (plugins #1913, MILTON12321); the reasons for earlier mins are in this line's git history
 		agents: []string{id},
 		out: func() ([]Moving, error) {
 			// nothing else writes the pairs while they are read

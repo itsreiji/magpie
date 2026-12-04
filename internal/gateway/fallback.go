@@ -116,6 +116,16 @@ type candidate struct {
 	// to it (pinOff): its failure rests nothing, as a test sent to it
 	// writes nothing, and routing goes on leaving it out
 	off bool
+	// everyOne is set on one only the fallbacks every provider goes on
+	// to (settings' Fallback) reached: the routing groups the user built
+	// around the model asked come before it (onlyEveryOnes)
+	everyOne bool
+}
+
+// onlyEveryOnes says nothing in cs is the provider's own nor one of its
+// own fallbacks: none, or only those every provider falls back to.
+func onlyEveryOnes(cs []candidate) bool {
+	return !slices.ContainsFunc(cs, func(c candidate) bool { return !c.everyOne })
 }
 
 // unmasked says a request to the try goes as written: its groups say so,
@@ -242,11 +252,14 @@ func (c candidate) restID() string {
 
 // pooled says whether the candidate's subscription, refused for its
 // allowance, is out for its model alone (provider.Allowance.Pooled).
-func (c candidate) pooled(now time.Time) bool {
+func (c candidate) pooled(now time.Time) bool { return c.pooledIn(allowances, now) }
+
+// pooledIn is pooled with the account's windows read through read.
+func (c candidate) pooledIn(read func(string) map[string]provider.Allowance, now time.Time) bool {
 	if c.p.Account == nil {
 		return false
 	}
-	return allowances(c.p.Account.UsageAgent())[c.p.Account.User].Pooled(c.model, provider.SpentShareOf(c.p.Routing), now)
+	return read(c.p.Account.UsageAgent())[c.p.Account.User].Pooled(c.model, provider.SpentShareOf(c.p.Routing), now)
 }
 
 // who is the key or account itself, however many the provider has on: a
@@ -624,7 +637,14 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 		return restLast(out, pl)
 	}
 	seen := map[string]bool{p.ID + "/" + model: true}
-	for _, id := range p.Fallback {
+	// its own fallbacks, then those every provider goes on to; a
+	// fallback's own fallbacks are never followed, so neither list can
+	// lead back to one tried already
+	everyAt := -1
+	for n, id := range provider.Fallbacks(p) {
+		if n == len(p.Fallback) {
+			everyAt = len(out)
+		}
 		if g, ms, ok := provider.FallbackGroup(id); ok {
 			// a routing group: its members as a request to it has them,
 			// in its order, routing and sink, less any model tried
@@ -654,6 +674,11 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 		seen[fp.ID+"/"+fm] = true
 		fp.CapsPassed = p.CapsPassed
 		out = append(out, add(fp, fm, true)...)
+	}
+	if everyAt >= 0 {
+		for i := range out[everyAt:] {
+			out[everyAt+i].everyOne = true
+		}
 	}
 	out, pl.order, pl.left, _ = standInsOut(out, pl.order, pl.left, !p.NoStandIn)
 	return restLast(out, pl)
@@ -1772,6 +1797,9 @@ var restingUntil = struct {
 	// request (briefLeftOf). One asked so lately isn't handed another
 	// (handOnEvery)
 	askedResting map[string]time.Time
+	// slowAsks is, by restID, each model resting after slow starts
+	// (failSlow) that a request is asking now (takeSlowAsk)
+	slowAsks map[string]bool
 }{m: map[string]time.Time{}, note: map[string]Rest{}, lifted: map[string]time.Time{}}
 
 // handOnEvery is how often at most a member resting for a while magpie
@@ -1807,6 +1835,46 @@ func askedLately(c candidate) bool {
 	defer restingUntil.Unlock()
 	at, ok := restingUntil.askedResting[c.restKey()]
 	return ok && time.Since(at) < handOnEvery
+}
+
+// takeSlowAsk holds, for the request about to ask c, c's one ask while
+// c's model rested after slow starts (restSlow) and hasn't answered
+// since: during its rest and once that is over, until it answers. Every
+// group the model is in shares its rest, so they share the ask too: while
+// one request finds out whether it is back, another with a candidate left
+// after c goes on to it, rather than wait out its own first-token time on
+// the same model (lumokato on Discord: a model shared by several groups,
+// asked by each group's requests at once as its rest ended, 63 slow starts
+// in an afternoon). ok is false when another request holds it; held is
+// the key to give back (letSlowAsk), "" for nothing held. The last
+// candidate, a lone one too, is asked whether or not it gets the ask: it
+// is waited for, not cut at the first-token time.
+func takeSlowAsk(c candidate) (held string, ok bool) {
+	id := c.restID()
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	if restingUntil.note[id].Why != failSlow {
+		return "", true
+	}
+	if restingUntil.slowAsks[id] {
+		return "", false
+	}
+	if restingUntil.slowAsks == nil {
+		restingUntil.slowAsks = map[string]bool{}
+	}
+	restingUntil.slowAsks[id] = true
+	return id, true
+}
+
+// slowAskedSaid is why a request went on past a model takeSlowAsk held
+// for another.
+const slowAskedSaid = "slow to start lately, and another request is asking whether it is back"
+
+// letSlowAsk gives back the ask takeSlowAsk held.
+func letSlowAsk(id string) {
+	restingUntil.Lock()
+	delete(restingUntil.slowAsks, id)
+	restingUntil.Unlock()
 }
 
 // nextBrief takes from left the first not asked lately while it rested,
@@ -2421,6 +2489,33 @@ func saysLength(status int, body []byte) bool {
 	return lengthWords.MatchString(said) && !partWords.MatchString(said) && !paceWords.MatchString(said)
 }
 
+// copilotGeminiMargin is how far into a Gemini model's window a request
+// must be for Copilot's bare 400 "invalid request body" to be taken as too
+// long for it. Copilot answers a Gemini conversation past the model's input
+// limit with that and nothing more: a pi session on gemini-4-neon (983,040
+// tokens) was refused at an estimate of 842,667 and 849,622, every turn,
+// while the same conversation cut to 798,942 was answered; Copilot counts
+// about 1.2 of the estimate. pi, told it as the vendor's error, never
+// compacted. The same words also answer a tool schema Copilot's Gemini
+// can't take (copilotGeminiToolsFit), on a request of any size, so the
+// margin keeps a small request's refusal the vendor's.
+const copilotGeminiMargin = 0.8
+
+// copilotGeminiBare says a failure is Copilot's bare 400 "invalid request
+// body" for one of its Gemini models (copilotGeminiMargin), as Copilot
+// wrote it or with the provider's name before it, as the gateway hands it
+// on ("Copilot: invalid request body").
+func copilotGeminiBare(p provider.Provider, model string, status int, body []byte) bool {
+	if status != 400 || p.Account == nil || p.Account.Agent != "copilot" || !geminiNamed(model) {
+		return false
+	}
+	said := strings.ToLower(strings.TrimSpace(vendorMessage(body)))
+	if head, ok := strings.CutSuffix(said, ": invalid request body"); ok {
+		return !strings.Contains(head, ":")
+	}
+	return said == "invalid request body"
+}
+
 // tooLongUnsaid says a failure that doesn't say why was the request being too
 // long for the model, as a few vendors put it (unsaidOverflows): Devin's
 // 502 "capacity issues", WorkBuddy's 400 "Invalid request parameters",
@@ -2439,10 +2534,12 @@ func saysLength(status int, body []byte) bool {
 // Anthropic may give for something else entirely, aren't magpie's to
 // read as an overflow (#5486, NEKO-CwC: ne9ko9's relay had a 502 at 385K
 // told to Codex as more than gpt-6-astra's 272K, and Codex ended the
-// turn). The one exception is a request error whose own words say the
+// turn). One exception is a request error whose own words say the
 // request is too long (saysLength), from any vendor: the vendor named
 // the cause, and lengthMargin of the window rules out the other things
-// such words are said of. Nor is a failure that is no answer at all
+// such words are said of. The other is Copilot's bare 400 "invalid
+// request body" for a Gemini model, past copilotGeminiMargin of its
+// window (copilotGeminiBare). Nor is a failure that is no answer at all
 // (transportFailed): a dial or read that timed out, a connection reset, a
 // stream cut short, each in magpie's own words. held is the most the
 // model was seen to answer for this provider (Server.heldOf), and the
@@ -2460,7 +2557,8 @@ func tooLongUnsaid(p provider.Provider, model string, tokens, held, status int, 
 		return "", false
 	}
 	length := saysLength(status, raw)
-	if !unsaid && !length {
+	bare := copilotGeminiBare(p, model, status, raw)
+	if !unsaid && !length && !bare {
 		return "", false
 	}
 	if overflowed(status, body) || failure(status, body) != failOther || quotaWords.Match(body) ||
@@ -2473,8 +2571,11 @@ func tooLongUnsaid(p provider.Provider, model string, tokens, held, status int, 
 	}
 	window = max(window, windowMost(p, model), held)
 	margin := unsaidMargin
-	if length {
+	switch {
+	case length:
 		margin = lengthMargin
+	case bare && !unsaid:
+		margin = copilotGeminiMargin
 	}
 	if float64(tokens) < float64(window)*margin {
 		return "", false
@@ -5449,15 +5550,26 @@ func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, of
 	if len(rests) > 0 {
 		return nil, pl, http.StatusTooManyRequests, AccountHeader + ": " + strings.Join(rests, "; ") + "; no other account is tried in its place"
 	}
+	// an account or key the user's own list in magpie leaves the model
+	// out of (provider.AccountServes) is told so, and where to change it:
+	// the plan's wording sent a user to the vendor's plan for a list
+	// magpie kept (#8603)
+	localList := func(w Weighed) string {
+		return fmt.Sprintf("%s: %s's own list of models in magpie leaves out %s. Add it in Providers → the account's Models, or with magpie provider account-models %s", AccountHeader, w.Who, w.Model, w.Provider)
+	}
 	for _, w := range pl.left {
-		if match(w, nil) && w.Held {
-			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: the gateway key may not use %s's account", AccountHeader, w.Who)
+		if !match(w, nil) {
+			continue
 		}
-		if match(w, nil) && w.Capped > 0 {
+		switch {
+		case w.Held:
+			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: the gateway key may not use %s's account", AccountHeader, w.Who)
+		case w.Capped > 0:
 			msg, _ := cappedError(w.Model, []Weighed{w}, time.Now())
 			return nil, pl, http.StatusTooManyRequests, AccountHeader + ": " + msg + "; no other account is tried in its place"
-		}
-		if match(w, nil) {
+		case w.Barred:
+			return nil, pl, http.StatusBadRequest, localList(w)
+		default:
 			return nil, pl, http.StatusBadRequest, fmt.Sprintf("%s: %s's plan doesn't list %s", AccountHeader, w.Who, w.Model)
 		}
 	}
@@ -5466,7 +5578,7 @@ func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, of
 		case !offOK:
 			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: %s is turned off in magpie, and a gateway key held to limits doesn't send to an account that is off", AccountHeader, w.Who)
 		case w.Unlisted:
-			return nil, pl, http.StatusBadRequest, fmt.Sprintf("%s: %s's plan doesn't list %s", AccountHeader, w.Who, w.Model)
+			return nil, pl, http.StatusBadRequest, localList(w)
 		}
 		w.Unlisted = false
 		return []candidate{c}, planned{order: []Weighed{w}}, 0, ""

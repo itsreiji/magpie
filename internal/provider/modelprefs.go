@@ -887,7 +887,22 @@ func renameModelPrefs(s *settings.Settings, from, to string) bool {
 			}
 		}
 	}
-	return moved || hidden
+	// and the fallbacks every provider goes on to name it by provider too
+	// (a copy: the loaded slice may be the one settings.Shared reads)
+	fell := false
+	if slices.ContainsFunc(s.Fallback, func(id string) bool { return strings.HasPrefix(id, from+"/") }) {
+		var out []string
+		for _, id := range s.Fallback {
+			if rest, ok := strings.CutPrefix(id, from+"/"); ok {
+				id = to + "/" + rest
+			}
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+		s.Fallback, fell = out, true
+	}
+	return moved || hidden || fell
 }
 
 // Label is how an agent's list names the entry: its name (the user's own,
@@ -931,11 +946,18 @@ func (e Entry) upstream() string {
 func (e Entry) ServedBy() string {
 	switch {
 	case e.Group != "":
-		return "routing group"
+		return catalog.ByGroup
 	case e.Provider.IsRemoteMagpie() && e.By != "":
 		return e.By
 	}
 	return e.Provider.Name
+}
+
+// RemoteGroup reports whether the entry is one of a Remote magpie's
+// routing groups, as its list said (magpie_by): a model of that provider
+// here, which the GUI draws with the routing groups (maohy915 on X).
+func (e Entry) RemoteGroup() bool {
+	return e.Group == "" && e.Provider != nil && e.Provider.IsRemoteMagpie() && e.By == catalog.ByGroup
 }
 
 // Labels are how an agent's list names each of es, in order: as Label, or,
@@ -1019,6 +1041,34 @@ func idLabels(es []Entry) []string {
 		}
 	}
 	return out
+}
+
+// ShownName is what magpie's own window, TUI and lists call the model of
+// that ref (provider/model) whose name is name: name itself, or, with
+// Model IDs as names on (settings.IDNames), the ref, as idLabels names it
+// in the agents' lists. #8645: imty42 kept 500 names of the form
+// "codex/gpt-5.5": "codex/gpt-5.5" to see in magpie what those lists
+// show. A name the user gave the model is kept, as it is there. A routing
+// group keeps its name: the user gave it on the Routing page, and its id
+// (group/<slug>) is made from it. s is the settings, read once for a list.
+func ShownName(s settings.Settings, ref, name string) string {
+	pid, model, ok := strings.Cut(ref, "/")
+	if !s.IDNames || !ok || IsGroupRef(ref) {
+		return name
+	}
+	if n, ok := modelNameIn(s.ModelNames, pid, model); ok {
+		return n
+	}
+	return ref
+}
+
+// Shown is ShownName for the entry: its Name, or under Model IDs as names
+// its ID, unless the user named it or it is a routing group.
+func (e Entry) Shown(s settings.Settings) string {
+	if !s.IDNames || e.Default != "" || e.Group != "" {
+		return e.Name
+	}
+	return e.ID
 }
 
 // AgentNamed is the catalog id of the one model the agent of that id's

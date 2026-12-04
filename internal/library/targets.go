@@ -207,12 +207,17 @@ func targetOf(a *agent.Agent) *Target {
 		t.Agent = &named
 	}
 	switch a.ID {
-	case "claude":
+	case "claude", "cc-haha":
+		// cc-haha, a fork of Claude Code, reads Claude Code's own files
+		// (its CLAUDE_CONFIG_DIR, else ~/.claude, and ~/.claude.json), so
+		// the two are twins; Claude Code's settings.json is Claude Code's
 		d := claudeDir()
 		t.Instructions = filepath.Join(d, "CLAUDE.md")
 		t.MCP = &mcpFile{Path: claudeJSON(), Format: fmtClaude}
 		t.Skills = filepath.Join(d, "skills")
-		t.Settings = filepath.Join(d, "settings.json")
+		if a.ID == "claude" {
+			t.Settings = filepath.Join(d, "settings.json")
+		}
 	case "codex":
 		d := codexDir()
 		t.Instructions = filepath.Join(d, "AGENTS.md")
@@ -950,7 +955,8 @@ var pluginMCP = map[string]mcpFormat{
 	"alma": fmtAlma, "antigravity": fmtAntigravity, "claude": fmtClaude,
 	"cline": fmtCline, "codex": fmtCodex, "commandcode": fmtCommandCode,
 	"copilot": fmtCopilot, "crush": fmtCrush, "cursor": fmtCursor,
-	"devin": fmtDevin, "gemini": fmtGemini, "goose": fmtGoose, "grok": fmtGrok,
+	"devin": fmtDevin, "freehand": fmtFreehand, "gemini": fmtGemini,
+	"goose": fmtGoose, "grok": fmtGrok,
 	"hermes": fmtHermes, "kimi": fmtKimi, "omp": fmtOmp, "opencode": fmtOpenCode,
 	"zed": fmtZed,
 }

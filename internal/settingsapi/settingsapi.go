@@ -35,7 +35,7 @@ var Keys = []string{
 	// the menu bar's allowance cards
 	"trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos", "trayAnthropicMark", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows",
 	// usage and alerts
-	"currency", "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "dayStart", "timeZone", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
+	"currency", "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "cardHide", "dayStart", "timeZone", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
 	// network
 	"proxy", "pluginProxy", "updateProxy", "updateSource",
 	// privacy
@@ -45,10 +45,11 @@ var Keys = []string{
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
-	"replyModel", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
-	"vision", "visionEffort", "imageGen", "videoGen", "imageTimeout", "imageResolution", "classifyTimeout",
-	// what every routing group does that says nothing of its own
-	"groupSink", "groupFirstToken", "groupPatience",
+	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
+	"vision", "visionEffort", "imageGen", "videoGen", "imageTimeout", "imageResolution", "classifyTimeout", "translate",
+	// what every routing group does that says nothing of its own, and
+	// where every provider's requests go on to after its own fallbacks
+	"groupSink", "groupFirstToken", "groupPatience", "fallback",
 	"searcher", "searcherThen", "searcherEffort", "searchFirst",
 	// updates
 	"noUpdatePill", "noAutoUpdate", "updateEvery", "noAutoDownload", "autoRestart", "updateChannel",
@@ -195,6 +196,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["noAutoDownload"]; !sent {
 		in.NoAutoDownload = cur.NoAutoDownload
 	}
+	// nor whether replies ask for a shorter final answer, drawn by the
+	// gateway's settings script (#8530)
+	if _, sent := fields["conciseOutput"]; !sent {
+		in.ConciseOutput = cur.ConciseOutput
+	}
 	// nor the time zone, saved by its own row (JackyFill on X)
 	if _, sent := fields["timeZone"]; !sent {
 		in.TimeZone = cur.TimeZone
@@ -230,6 +236,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// nor the resolution an image is drawn at
 	if _, sent := fields["imageResolution"]; !sent {
 		in.ImageResolution = cur.ImageResolution
+	}
+	// nor the model listings are translated with, picked in its own row
+	if _, sent := fields["translate"]; !sent {
+		in.Translate = cur.Translate
 	}
 	// nor how long a routing group's classifier is given (#2934)
 	if _, sent := fields["classifyTimeout"]; !sent {
@@ -314,6 +324,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["inUncached"]; !sent {
 		in.InUncached = cur.InUncached
 	}
+	// nor what the allowance cards leave off (Yi_timeL on X)
+	if _, sent := fields["cardHide"]; !sent {
+		in.CardHide = cur.CardHide
+	}
 	in.AgentOrder, in.AgentsHidden, in.AgentsShown, in.AgentsHere = cur.AgentOrder, cur.AgentsHidden, cur.AgentsShown, cur.AgentsHere
 	in.Window, in.WindowMaximised, in.WindowAt = cur.Window, cur.WindowMaximised, cur.WindowAt // the window's own, as it was last resized and moved
 	in.OnTop = cur.OnTop                                                                       // and pinned on top, by its title bar's pin (window/ontop)
@@ -359,6 +373,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.RouterNote = cur.RouterNote               // set on its own (the Library's servers/hub-note)
 	in.RouterAllTools = cur.RouterAllTools       // set on its own (the Library's servers/hub-tools)
 	in.RouterNoCode = cur.RouterNoCode           // set on its own (the Library's servers/hub-code)
+	in.MCPTelemetry = cur.MCPTelemetry           // set on its own (the Library's servers/no-track)
 	in.GitHubToken = cur.GitHubToken             // set on its own (github-token), never sent to the page
 	in.ProxyCustom = cur.ProxyCustom             // set by settings.Save from the proxy, never by the page
 	in.PluginProxyCustom = cur.PluginProxyCustom // and plugin downloads' from theirs
@@ -514,6 +529,26 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// empty list clears them
 	if in.SearcherThen == nil {
 		in.SearcherThen = cur.SearcherThen
+	}
+	// the fallbacks every provider goes on to, set in their own row: kept
+	// when a save doesn't send them, cleared by an empty list; one added
+	// must be a model or routing group magpie routes to now
+	if in.Fallback == nil {
+		in.Fallback = cur.Fallback
+	}
+	for _, v := range in.Fallback {
+		if v = strings.TrimSpace(v); v == "" || slices.Contains(cur.Fallback, v) {
+			continue
+		}
+		if !strings.Contains(v, "/") {
+			return in, fmt.Errorf("a fallback is a model's id such as deepseek/deepseek-v4, or a routing group's such as group/coding, not %q", v)
+		}
+		if _, _, ok := provider.FallbackGroup(v); ok {
+			continue
+		}
+		if _, _, ok := provider.ResolveRoute(v); !ok {
+			return in, fmt.Errorf("no model or routing group %s to fall back to", v)
+		}
 	}
 	for _, v := range append([]string{in.Searcher}, in.SearcherThen...) {
 		if v = strings.TrimSpace(v); v != "" && v != "off" && v != cur.Searcher && !slices.Contains(cur.SearcherThen, v) {

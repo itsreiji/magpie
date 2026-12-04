@@ -209,6 +209,10 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // $FAKE_SEARCHES: the provider's upstream searches by itself (#2027),
     // as a plugin in front of Claude's API says
     if (process.env.FAKE_SEARCHES) cfg.provider[ID].searches = true
+    // $FAKE_SEARCHES_ASKED: the same, only when this magpie never picks a
+    // provider that acts only when asked to search by itself
+    // (magpie.askedOnlySearches), as agy-cli says it (tmr11235 on X)
+    if (process.env.FAKE_SEARCHES_ASKED && magpie?.askedOnlySearches === true) cfg.provider[ID].searches = true
     // $FAKE_SEARCH_TOOL: the models (by id, comma-separated) whose upstream
     // runs the web search tool, the rest not, as Command Code's plan marks
     // its searching models (#1836)
@@ -235,6 +239,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
       cfg.provider[ID].models["fake-on"] = { name: "Fake On", reasoning: true, variants: levels(["low", "high", "max"]), limit: { context: 1000, output: 100 } }
       // Trae's levels as Our Free Model's plugin lists them (nianshou5)
       cfg.provider[ID].models["fake-trae"] = { name: "Fake Trae", reasoning: true, variants: levels(["light", "high", "extra_high"]), limit: { context: 1000, output: 100 } }
+    }
+    // $FAKE_FORMER: a model listed once with its efforts as variants,
+    // which the plugin listed before as one model for each (agy-tui's
+    // claude-opus-5-5-low and -high, baranwang on X)
+    if (process.env.FAKE_FORMER) {
+      cfg.provider[ID].models["fake-think"] = { name: "Fake Think", reasoning: true, variants: { low: {}, high: {} }, former: ["fake-think-low", "fake-think-high"], limit: { context: 1000, output: 100 } }
     }
     // $FAKE_TEMP: a model whose vendor turns temperature and top_p away,
     // said as Factory 0.1.31's config models say it of its OpenAI route
@@ -349,10 +359,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
     usage: async (getAuth, _info, options) => {
       const a = await getAuth()
       // $FAKE_USAGE: the plan is what the vendor's page there says; a read
-      // asked as printOnly (agy-cli's agy -p /usage alone) says so there
+      // asked as printOnly (agy-cli's agy -p /usage alone) says so there,
+      // and one the user started (asked) too
       if (process.env.FAKE_USAGE) {
         const u = new URL(process.env.FAKE_USAGE)
         if (options?.printOnly === true) u.searchParams.set("printOnly", a.accountId ?? "")
+        if (options?.asked === true) u.searchParams.set("asked", a.accountId ?? "")
         const r = await fetch(u)
         // a 401 there: the vendor refused the sign-in
         if (r.status === 401) return { error: "the FakeCo sign-in has expired — sign in again" }
@@ -514,6 +526,16 @@ export const FakePlugin = async ({ client, magpie }) => ({
       if (process.env.FAKE_MODELS_LOG) (await import("node:fs")).appendFileSync(process.env.FAKE_MODELS_LOG, "asked " + (auth?.refresh ?? auth?.key ?? "-") + "\n")
       if (auth?.refresh === "r-dead" || auth?.key === "dead") throw new Error("the vendor refused the sign-in")
       if (process.env.FAKE_AGY) return p.models
+      // $FAKE_AGY_TUI: the list as agy-tui 0.1.16's models hook gives it
+      // (its modelEntry's bytes, for agy's claude-opus-5-5-low and -high
+      // and gpt-oss-120b-medium): the config's shape, reasoning beside
+      // the variants rather than in capabilities (lijiho96940561 on X)
+      if (process.env.FAKE_AGY_TUI) return {
+        "claude-opus-5-5": {"id":"claude-opus-5-5","name":"Claude Opus 5.5","npm":"@ai-sdk/openai-compatible","api":{"id":"claude-opus-5-5","url":"agy-tui://local","npm":"@ai-sdk/openai-compatible"},"limit":{"context":1000000,"output":65536},"reasoning":true,"variants":{"low":{"reasoningEffort":"low"},"high":{"reasoningEffort":"high"}},"former":["claude-opus-5-5-low","claude-opus-5-5-high"],"capabilities":{"attachment":true,"input":{"text":true,"image":true,"video":false,"audio":false,"pdf":false},"output":{"text":true}}},
+        "gpt-oss-120b-medium": {"id":"gpt-oss-120b-medium","name":"GPT-OSS 120B (Medium)","npm":"@ai-sdk/openai-compatible","api":{"id":"gpt-oss-120b-medium","url":"agy-tui://local","npm":"@ai-sdk/openai-compatible"},"limit":{"context":131072,"output":65536}},
+        // the config's shape whole: modalities rather than capabilities
+        "fake-config-shaped": {"id":"fake-config-shaped","name":"Fake Config Shaped","npm":"@ai-sdk/openai-compatible","api":{"id":"fake-config-shaped","url":"agy-tui://local","npm":"@ai-sdk/openai-compatible"},"limit":{"context":200000,"output":32000},"reasoning":true,"variants":{"medium":{},"high":{}},"modalities":{"input":["text","image"],"output":["text"]}},
+      }
       if (auth?.refresh === "r-models-gone") throw Object.assign(new Error("the vendor refused the sign-in"), { signIn: "expired" })
       // a sign-in past its time, said in words only, as Grok's plugin says it
       if (auth?.refresh === "r-models-expired") throw new Error("FakeCo's sign-in has expired; run `fake login`")

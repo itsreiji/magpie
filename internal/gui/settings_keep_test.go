@@ -245,9 +245,11 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.ContextCapAll = true                          // its own route, POST /api/settings/context-cap-mode
 	was.BareModelIDsOnly = true                       // its own route, POST /api/settings/bare-ids
 	was.SearcherThen = []string{"fake/m1", "fake/m2"} // set in its own row
+	was.Fallback = []string{"fake/m2", "group/g"}     // Settings › Models › Routing's Fallback models, sent by that row alone
 	was.RouterNote = "Los Angeles"                    // the Library's servers/hub-note
 	was.RouterAllTools = true                         // the Library's servers/hub-tools
 	was.RouterNoCode = true                           // the Library's servers/hub-code
+	was.MCPTelemetry = true                           // the Library's servers/no-track
 	was.BusyLoad = 150                                // the Routing page's busy-load
 	was.MTLS = true                                   // Network and sharing's settings/mtls
 	was.Wallpaper = 1700000000000                     // Settings > General's Background image, appearance/wallpaper
@@ -256,6 +258,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.HTTPS = true                                  // Network and sharing's settings/https
 	was.OnTop = true                                  // the title bar's pin, window/ontop
 	was.ImageResolution = "4K"                        // Settings > Images' Resolution row, sent by that row alone
+	was.Translate = "p/m"                             // Settings > Models' Advanced › Translation, sent by that row alone
 	was.RedactModelDir = "/Volumes/models"            // Privacy's Advanced › models folder, moved by its own route
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
@@ -280,6 +283,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.UpdateHook, was.UpdateHookToken = "http://watchtower:8080/v1/update?key=kept", "kept-watchtower-token"
 	// the Routing groups page's defaults for every group (groups/defaults)
 	was.GroupSink, was.GroupFirstToken, was.GroupPatience = true, 30, 120
+	was.ConciseOutput = true // Settings › Models › Replies' Concise output, drawn by the gateway settings plugin, sent by its own row alone
 	if err := settings.Save(was); err != nil {
 		t.Fatal(err)
 	}

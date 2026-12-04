@@ -1376,6 +1376,38 @@ func FallbackGroup(id string) (Group, []Member, bool) {
 	return g.Live(), ms, ok
 }
 
+// Fallbacks are the entries p falls back to, in order: its own Fallback,
+// then the ones every provider falls back to (settings' Fallback,
+// GoldenLoaf12h on X) that its own doesn't name already. The user's own
+// list for p goes first; the shared one is where a request goes on to
+// after it, so a task has somewhere left to go whichever provider fails.
+// A copy made Alone has none.
+func Fallbacks(p Provider) []string {
+	if p.alone {
+		return nil
+	}
+	every := settings.Shared().Fallback
+	if len(every) == 0 {
+		return p.Fallback
+	}
+	out := slices.Clone(p.Fallback)
+	for _, id := range every {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Alone is p for a request that stays on its own keys and accounts: a
+// token count (another model may count otherwise), a decision, a drawing
+// or a check of the models its keys serve. Neither its fallbacks nor the
+// ones every provider falls back to are tried for it.
+func (p Provider) Alone() Provider {
+	p.Fallback, p.alone = nil, true
+	return p
+}
+
 // FallbackModels are the models p's fallbacks reach, in order: an entry
 // naming a model, that model as routing reaches it (ResolveRoute); one
 // naming a routing group, the group's members. An entry that reaches
@@ -1390,7 +1422,7 @@ func FallbackModels(p Provider) []Member {
 			out = append(out, m)
 		}
 	}
-	for _, id := range p.Fallback {
+	for _, id := range Fallbacks(p) {
 		if _, ms, ok := FallbackGroup(id); ok {
 			for _, m := range ms {
 				add(m)
@@ -1654,6 +1686,9 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 			if !ok || unpicked(find, p, m) && (also == nil || !also(p, m)) {
 				continue // none serves it, or the user unchecked it (#3911)
 			}
+			if also == nil && makesOnlyIn(entries, find, p, m) != "" {
+				continue // an image or video model: no chat goes to it (Sun QAQ on Discord)
+			}
 			// on one account of its own (EastonXvii on X): the same model
 			// on another account is another member, asked in its own place
 			_, acct := MemberAccount(id)
@@ -1718,7 +1753,13 @@ func resolveAlso(entries []Entry, id string, also func(p Provider, model string)
 // and a decision model, never in the catalog, is still a decision
 // group's.
 func unpicked(find entryOf, p Provider, m string) bool {
-	return len(p.Models) > 0 && find(p.ID, m) < 0 && !p.DecidesModel(m)
+	if len(p.Models) == 0 || find(p.ID, m) >= 0 || p.DecidesModel(m) {
+		return false
+	}
+	// an id a plugin's model was listed by before is that model's
+	// (plugin_former.go)
+	now := p.nowListedAs(m)
+	return now == m || find(p.ID, now) < 0
 }
 
 // listedSpelling is provider pid's model m as its list spells it, where
@@ -2328,14 +2369,8 @@ func SaveGroup(g Group) error {
 		g.SetClassifiers(nil) // nothing to ask them
 	}
 	for _, cl := range g.Classifiers() {
-		if gid, ok := strings.CutPrefix(cl, GroupPrefix); ok {
-			if c, ok := groupOf(groupsIn(providerEntries()), gid); !ok {
-				return fmt.Errorf("magpie has no group %q to classify with", gid)
-			} else if c.Disabled {
-				return fmt.Errorf("%s is switched off: switch it on to classify with it", c.Name)
-			}
-		} else if _, _, ok := Resolve(cl); !ok {
-			return fmt.Errorf("magpie knows no model %q to classify with", cl)
+		if err := classifierWhy(cl); err != nil {
+			return err
 		}
 	}
 	g.ClassifyPrompt = strings.TrimSpace(g.ClassifyPrompt)
@@ -2902,6 +2937,20 @@ func renameGroupPicks(from string, old []string, now string) error {
 			}
 			m[agent], moved = out, true
 		}
+	}
+	// and the fallbacks every provider goes on to, as a provider's own
+	// fallbacks name it (mapModelRefs)
+	if slices.ContainsFunc(s.Fallback, was) {
+		var out []string
+		for _, id := range s.Fallback {
+			if was(id) {
+				id = now
+			}
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+		s.Fallback, moved = out, true
 	}
 	// a visibility names a group by its id, group/<id> or auto/<model>
 	// (Entry.Names), in any case

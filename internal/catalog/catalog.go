@@ -62,6 +62,10 @@ type Model struct {
 	Images bool `json:",omitempty"`
 	// ImageInput is the source's explicit answer; nil means it did not say.
 	ImageInput *bool `json:",omitempty"`
+	// ImageCountBudget is the least number of images one request may carry,
+	// from the user's provider limits: a model's own provider limit, or the
+	// least known limit among a group's current members. 0 is not known.
+	ImageCountBudget int `json:"-"`
 	// InputModalities and OutputModalities are what the model takes and
 	// gives (text, image, audio, video, pdf) as its source listed them;
 	// nil is not said. Images (and the user's override of it) still
@@ -95,7 +99,8 @@ type Model struct {
 	// magpie names as serving it (magpie_by): its own provider's name, or,
 	// for a model it has from a magpie further on, the one there, the
 	// first in the chain. Its Remote magpie's upstream names (Provider's
-	// UpstreamProviders) say it after the model (lcc580 on X).
+	// UpstreamProviders) say it after the model (lcc580 on X). ByGroup
+	// for one of its routing groups (RoutingGroup).
 	By string `json:",omitempty"`
 	// Via, on a model of another magpie's list, is the magpies it passes
 	// through to its vendor, that one last (magpie_via.go)

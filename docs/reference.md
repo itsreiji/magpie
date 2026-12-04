@@ -56,7 +56,7 @@ line; agents connected to magpie lose it when it quits.
   paste.
 - **Providers with one field.** Pick a preset (Anthropic, OpenAI, Gemini,
   Amazon Bedrock and its Mantle endpoint, DeepSeek, Kimi, GLM, MiniMax, StepFun, LongCat, Qwen, Baidu Qianfan, Tencent Cloud Token Plan,
-  Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, Synthetic, Together,
+  Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, Synthetic, ai&, Together,
   Fireworks, Fireworks Nexus, SiliconFlow, NVIDIA NIM, ModelScope, AiHubMix, PipeLLM, 302.AI, Ollama, LM Studio…),
   paste a key, done. Custom vendors need a name and a base URL. magpie never
   reads keys from your shell environment.
@@ -98,6 +98,7 @@ line; agents connected to magpie lose it when it quits.
 | Agent        | File                              | Fields          |
 | ------------ | --------------------------------- | --------------- |
 | Claude Code  | `~/.claude/settings.json`         | provider, model, opus/sonnet/haiku/fable, auto mode, sign-in (through magpie) |
+| cc-haha (Claude Code Haha) | `cc-haha/providers.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` | model (cc-haha's own Magpie preset as a provider entry: the gateway's address, no key, the model as main and each tier, each model's window and reply limit; made the active provider. What was active, and a Magpie entry of your own as it was, put back on Disconnect; start a new session to use it). Library: Claude Code's `CLAUDE.md`, skills and `~/.claude.json`, which cc-haha reads too |
 | Claude Desktop | `Claude/` + `Claude-3p/configLibrary/` in `~/Library/Application Support` (`%LOCALAPPDATA%` on Windows, `~/.config` on Linux). A Desktop installed as an MSIX package on Windows keeps them in its package instead (`%LOCALAPPDATA%\Packages\Claude_<publisher>\LocalCache\Local`, or `AnthropicPBC.Claude_<publisher>` for the Store's package, its own data in `LocalCache\Roaming\Claude`). Desktop 2.31226 and later, packaged, reads the real `%LOCALAPPDATA%\Claude-3p` instead, so for a packaged Desktop magpie writes both ([`desktopdir`](../internal/desktopdir/desktopdir.go)) | provider (its third-party gateway mode: Code and Cowork on magpie, no Anthropic sign-in; restart Desktop), opus/sonnet/haiku/fable, subagent model and subagent effort (magpie's settings, applied by the gateway to subagent tool turns; no restart) |
 | Codex        | `~/.codex/config.toml`            | provider, model, effort |
 | Gemini CLI   | `~/.gemini/settings.json`, `~/.gemini/.env` | auth, model |
@@ -1658,8 +1659,9 @@ entry is an ordinary keyed one, and its `ctx` has no `getAuth`.
 A plugin can also be gateway middleware: `onRequest(body, ctx)` sees each
 request an agent sends before it is routed, `onProvider(body, ctx)` the
 body each provider it is tried on is sent (`ctx.provider` has its `id`,
-`name`, `account` and `model`; each try starts from what `onRequest`
-left), `onAccount(account, ctx)` each subscription account a try is
+`name`, `account`, `model` and `origin`, the `scheme://host[:port]` it is
+sent to, absent for a plugin's provider or one whose protocols go to
+different hosts; each try starts from what `onRequest` left), `onAccount(account, ctx)` each subscription account a try is
 about to go to (`account.ref` is an anonymous id, stable per install and
 per middleware; `{skip: true}` passes the account over for that request),
 `onEvent(event, ctx)` each
@@ -2015,6 +2017,51 @@ at start-up. A session already running therefore keeps the window it began with,
 while the gateway's own `/models` and every request from then on are right at
 once.
 
+#### Context window and compaction in a routing group
+
+A routing group's **Context** is the window its client is told for the
+group. Its members' windows still decide whether each member can take a
+request. For a group, those values are resolved in this order:
+
+1. The group's `context=`, when it is set: a size such as `200k`, or
+   `smallest`, the smallest known member window, worked out again as
+   members change.
+2. With no `context=`, the group is told its largest known member window.
+3. A member's effective window is its own `magpie model context`,
+   then its provider's `"*"` window, then the provider's list, then
+   models.dev.
+4. A window set for one agent with `magpie model window` is applied last
+   and wins for that agent, including for a `group/<id>` entry.
+
+For example, this tells clients that `group/work` holds 200K tokens:
+
+```sh
+magpie group set work context=200k
+```
+
+The group window changes the advertised entry, not what an upstream model
+can take. A request that no longer fits the member routing would choose is
+still moved to another member that can hold it when one is available. A
+group set to its largest member can therefore use a long member for a long
+conversation, while `context=smallest` asks the client to stay within every
+member's window.
+
+**Compact at** is separate. `compact=` tells Codex and Claude Code where
+they compact on the group. It comes before the smallest Compact at set on
+its members or their providers, and either of those comes before Long
+conversations. It does not change the group's advertised Context and is
+not an OpenCode compaction setting.
+
+OpenCode uses the effective group window from its magpie provider entry.
+For a group set to `context=200k`, OpenCode receives
+`limit.context: 200000` and applies its own automatic-compaction policy to
+that window.
+
+Choose `group/work` in the OpenCode row for a file magpie writes, or in
+the OpenCode configuration or plugin that selects its model. OpenCode
+reads a changed limit when it next starts. A lower Context is the
+supported way to make OpenCode compact earlier for a cost budget.
+
 #### All of a model at once: `magpie model spec`
 
 `magpie model spec` sets a model's window, reply limit, vision and reasoning
@@ -2227,6 +2274,11 @@ the vendor's cache of it is worth keeping), `session`, `turn`, `off` or
 its errors go to the agent).
 `models=` replaces the whole list, in order; a bare model id works when only
 one provider serves it.
+
+`context=` sets the window the group advertises and `compact=` sets where
+Codex and Claude Code compact on it. [Context window and compaction in a
+routing group](#context-window-and-compaction-in-a-routing-group) gives
+the precedence, mixed-window behavior and the OpenCode effect.
 
 `listed=no` (the group editor's **Model lists: The group alone**) keeps the
 models a group names, and those its patterns match, out of `magpie models`,
@@ -3272,11 +3324,17 @@ read-only key is refused 403 `gateway_key_read_only` and a held key 403
 `gateway_key_held`.
 
 An app of your own can read the Usage page's numbers too.
-`GET /v1/magpie/usage?period=<today|week|month|all>` is the page's summary,
+`GET /v1/magpie/usage?period=<today|7d|30d|all>` is the gateway summary,
 the same JSON as the window's `/api/usage` (`path` is left out for another
 machine), with every session in `sessions` where the window's lists the
-top 100 by tokens; `sessionCount` is how many there are. `GET /v1/magpie/usage/requests` is its requests a page at a time
-(`offset`, `limit` up to 500), with the same filters as the Requests log:
+top 100 by tokens; `sessionCount` is how many there are. It counts calls
+that went through magpie alone, not the agents' own calls read from their
+session files. The complete request ledger is `GET
+/v1/magpie/usage/requests`. With `period=<period>&limit=1`, its `total`,
+`by.agent`, `through` and `direct` still cover every matching request,
+including the session-file calls, while `rows` holds one row. Without
+`limit=1`, the same route returns the rows a page at a time (`offset`,
+`limit` up to 500), with the same filters as the Requests log:
 `period`, `day`, `agent`, `provider`, `model`, `account`, `callerKey`,
 `purpose`, `failed`, `retried`, `q`, `via`, `computer`. `callerKey=none`
 keeps the calls no gateway key made, and `by.callerKey` splits the page's
@@ -5082,6 +5140,14 @@ and models to look after first, by magpie's own ids only:
   A like on a shared group goes there too. The code is
   [internal/groupshare](../internal/groupshare/groupshare.go) and
   [site/groups.js](../site/groups.js).
+- to usemagpie.ai too, the same way, which of the rules and sets of
+  instructions shared there were imported here from the Rules and
+  Instructions markets and are still here, by their share ids only
+  (`POST /api/library/report`, at most 100). A rule or set of the user's
+  own and what one says here never go; a computer that never imported one
+  sends nothing. A like goes there too. The code is
+  [internal/libshare](../internal/libshare/libshare.go) and
+  [site/libshares.js](../site/libshares.js).
 
 No names, base URLs, accounts, keys, prompts or usage go. Turn that part off
 in Settings → Privacy → Share the agents, providers, models and plugins I use; the
